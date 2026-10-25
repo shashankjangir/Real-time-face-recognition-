@@ -9,8 +9,9 @@
 <script defer src="{{ url_for('static', filename='speech.js') }}"></script>
 <script defer src="{{ url_for('static', filename='vendor/gsap.min.js') }}"></script>
 <script defer src="{{ url_for('static', filename='dashboard.js') }}"></script>
+<script defer src="{{ url_for('static', filename='unknown-history.js') }}"></script>
 </head>
-<body data-quality-threshold="{{ quality_threshold }}">
+<body data-quality-threshold="{{ quality_threshold }}" data-admin-name="{{ admin_name }}">
 <a class="skip" href="#live">Skip to camera</a>
 
 <header class="masthead">
@@ -203,10 +204,30 @@
       <summary>Measurement details <span>+</span></summary>
       <dl>
         <div><dt>Encoded video</dt><dd id="jpeg-fps">—</dd></div>
-        <div><dt>Queue / stale / dropped</dt><dd id="drops">—</dd></div>
-        <div><dt>Recognition accuracy</dt><dd>Not measured</dd></div>
+        <div><dt>Queue dropped / stale / out of order</dt><dd id="drops">—</dd></div>
+        <div><dt>Independent test accuracy</dt><dd id="evaluation-accuracy">Not measured</dd></div>
+        <div><dt>Known-person accuracy</dt><dd id="evaluation-known">—</dd></div>
+        <div><dt>Unknown rejection rate</dt><dd id="evaluation-unknown">—</dd></div>
+        <div><dt>False acceptance / rejection</dt><dd id="evaluation-errors">—</dd></div>
+        <div><dt>Test captures / invalid</dt><dd id="evaluation-samples">—</dd></div>
+        <div><dt>Latency p95 / samples</dt><dd id="latency-details">—</dd></div>
+        <div><dt>Queue depth / capacity</dt><dd id="queue-details">—</dd></div>
+        <div><dt>Uptime / active workers</dt><dd id="runtime-details">—</dd></div>
+        <div><dt>Face decisions per second</dt><dd id="face-rate">—</dd></div>
       </dl>
-      <p>Rates are measured since startup. Latency uses the latest completed frames and includes queue wait and audit work. An identity match is a policy decision; the audit records the separate hardware action outcome.</p>
+      <p id="evaluation-note" role="status">Accuracy requires independent labelled test captures.</p>
+      <details class="evaluation-help">
+        <summary>How to measure accuracy</summary>
+        <p>Take one enrollment photo per known person, then separate test photos in another session. Include unenrolled people labelled <strong>Unknown</strong>. Create a CSV with these columns and paths relative to that CSV:</p>
+        <pre>split,name,image,session
+enroll,Alice,captures/enroll/alice.jpg,day-1
+test,Alice,captures/test/alice.jpg,day-2
+test,Unknown,captures/test/unknown.jpg,day-2</pre>
+        <p>Run from your app folder with the same activated Python environment:</p>
+        <pre>python benchmark.py --manifest /path/to/manifest.csv --mode images --output reports/evaluation.json</pre>
+        <p>The dashboard loads the result automatically. Invalid captures count as errors. The evaluation uses a separate temporary gallery and does not modify enrolled identities. Do not reuse enrollment images as tests.</p>
+      </details>
+      <p>Capture FPS = captured frames ÷ runtime seconds; encoded FPS = unique JPEG frames ÷ seconds; recognition FPS = completed inference frames ÷ seconds (including frames with no faces). Latency uses the latest 10,000 completed frames and includes queue wait, inference and audit work; it excludes sensor exposure and browser/network delivery. p95 is the time within which 95% of those completed frames finished. Dropped work is counted separately, not included as fast results. An identity match is a policy decision; the audit records the separate hardware action outcome.</p>
     </details>
   </section>
 
@@ -288,6 +309,27 @@
         <button class="pill outline" id="history-show-more" type="button" hidden>Show more decisions</button>
       </div>
     </div>
+
+    <details class="people-history">
+      <summary>People memory <span class="field-note">Captured identities &amp; confirmed names</span></summary>
+      <p class="field-note">Automatic captures stay on this station. Unlock with the enrollment password to inspect or identify a person.</p>
+      <form id="people-unlock" class="people-unlock">
+        <div class="form-field"><label for="people-password">Enrollment password</label><input id="people-password" type="password" required autocomplete="current-password"></div>
+        <button class="pill" type="submit">Unlock history</button>
+      </form>
+      <div id="people-content" hidden>
+        <form id="people-search" class="people-toolbar">
+          <div class="form-field"><label for="people-query">Search people</label><input id="people-query" type="search" placeholder="Unknown ID or name" maxlength="120"></div>
+          <div class="form-field"><label for="people-filter">Status</label><select id="people-filter"><option value="">All people</option><option>Unknown</option><option>Identified</option><option>Expired</option><option>Deleted</option></select></div>
+          <button class="pill outline" type="submit">Search</button>
+          <button class="ghost-btn" type="button" id="people-export">Export identity CSV</button>
+          <button class="ghost-btn" type="button" id="people-lock">Lock history</button>
+        </form>
+        <div id="people-grid" class="people-grid"></div>
+        <button class="pill outline" type="button" id="people-more" hidden>Show more people</button>
+      </div>
+      <p id="people-status" class="field-note" role="status">Unlock to inspect automatically captured people.</p>
+    </details>
   </section>
 </main>
 
@@ -326,6 +368,20 @@
   </div>
   <p id="identity-status" role="status">Loading…</p>
   <ul id="identity-list" tabindex="0" aria-label="Enrolled identities"></ul>
+</dialog>
+
+
+<dialog id="people-dialog" aria-labelledby="person-title">
+  <div class="dialog-heading"><h2 id="person-title">Captured person</h2><button id="person-close" class="dialog-close" type="button" aria-label="Close person history">&#10005;</button></div>
+  <p id="person-details" class="field-note"></p>
+  <div id="person-photos" class="person-photos"></div>
+  <form id="person-form">
+    <div class="form-field"><label for="person-profile">Enrollment action</label><select id="person-profile"></select></div>
+    <div class="form-field"><label for="memory-person-name">Confirmed name</label><input id="memory-person-name" maxlength="120" autocomplete="off" required></div>
+    <p id="person-message" class="field-note" role="status"></p>
+    <div class="people-toolbar"><button class="pill" id="person-confirm" type="submit">Confirm identity &amp; access</button><button class="ghost-btn" id="person-delete" type="button">Delete automatic captures</button></div>
+  </form>
+  <details><summary>Previous names</summary><ul id="person-events"></ul></details>
 </dialog>
 
 </body>

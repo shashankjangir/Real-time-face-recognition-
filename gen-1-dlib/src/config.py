@@ -58,6 +58,7 @@ MIN_FACE_SIZE = 20  # Minimum face size in pixels
 # Can be configured via ENROLLMENT_PASSWORD or ADMIN_ENROLLMENT_TOKEN.
 ENROLLMENT_PASSWORD = os.getenv("ENROLLMENT_PASSWORD", os.getenv("ADMIN_ENROLLMENT_TOKEN", "123456789"))
 ADMIN_ENROLLMENT_TOKEN = ENROLLMENT_PASSWORD
+ADMIN_NAME = os.getenv("ADMIN_NAME", "shashank")
 ENROLLMENT_MIN_QUALITY = 0.70
 
 # Drawing / Annotation overlay on live video
@@ -125,3 +126,20 @@ LOG_LEVEL = "INFO"
 LOG_FILE = str(DATA_DIR / "access_system.log")
 LOG_MAX_BYTES = 5 * 1024 * 1024
 LOG_BACKUP_COUNT = 3
+
+# Automatic unknown-person memory (cosine distance, not a probability).
+UNKNOWN_CAPTURE_ENABLED = os.getenv("UNKNOWN_CAPTURE_ENABLED", "true").lower() == "true"
+UNKNOWN_RETENTION_DAYS = float(os.getenv("UNKNOWN_RETENTION_DAYS", "7"))
+UNKNOWN_MATCH_THRESHOLD = float(os.getenv("UNKNOWN_MATCH_THRESHOLD", "0.04"))
+UNKNOWN_MIN_MARGIN = float(os.getenv("UNKNOWN_MIN_MARGIN", "0.02"))
+UNKNOWN_MIN_QUALITY = float(os.getenv("UNKNOWN_MIN_QUALITY", "0.70"))
+UNKNOWN_MIN_OBSERVATIONS = int(os.getenv("UNKNOWN_MIN_OBSERVATIONS", "3"))
+UNKNOWN_MAX_SAMPLES = int(os.getenv("UNKNOWN_MAX_SAMPLES", "5"))
+UNKNOWN_SAMPLE_INTERVAL_SECONDS = float(os.getenv("UNKNOWN_SAMPLE_INTERVAL_SECONDS", "0.4"))
+UNKNOWN_SAVE_INTERVAL_SECONDS = float(os.getenv("UNKNOWN_SAVE_INTERVAL_SECONDS", "5"))
+UNKNOWN_TRACK_GAP_SECONDS = float(os.getenv("UNKNOWN_TRACK_GAP_SECONDS", "3"))
+if not (0 < UNKNOWN_MATCH_THRESHOLD < 2 and 0 < UNKNOWN_MIN_MARGIN < 2 and
+        0 < UNKNOWN_MIN_QUALITY <= 1 and 2 <= UNKNOWN_MIN_OBSERVATIONS <= UNKNOWN_MAX_SAMPLES <= 20 and
+        0 < UNKNOWN_RETENTION_DAYS <= 365 and UNKNOWN_SAMPLE_INTERVAL_SECONDS > 0 and
+        UNKNOWN_SAVE_INTERVAL_SECONDS > 0 and UNKNOWN_TRACK_GAP_SECONDS > 0):
+    raise ValueError("Invalid unknown identity memory configuration")

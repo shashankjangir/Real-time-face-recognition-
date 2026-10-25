@@ -44,7 +44,11 @@ jobs:
         run: node tests/test_quality.js
       - name: Check enrollment button behavior
         run: node tests/test_enroll_ui.js
+      - name: Check measurement details
+        run: node tests/test_measurements.js
       - name: Check website behavior
         run: node tests/test_website.js
       - name: Check speech behavior
         run: node tests/test_speech.js
+      - name: Check unknown identity history
+        run: node tests/test_unknown_history.js

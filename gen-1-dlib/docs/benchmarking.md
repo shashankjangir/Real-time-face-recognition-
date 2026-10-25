@@ -64,7 +64,7 @@ This mode requires the Pi 5 device model and directly opens Picamera2, with no
 USB or synthetic fallback. Stop other processes that own the camera first.
 
 Pi mode instantiates the same `RecognitionRuntime` used by Flask: camera acquisition,
-one frame producer, the configured worker pool (default four), a bounded queue
+one frame producer, the configured worker pool (default two), a bounded queue
 (default two), shared access/audit coordination, and one JPEG encoder. It uses a
 temporary evaluation database and no physical actuator. Benchmark actions therefore
 report `not_configured`; physical lock timing is not measured. It does not measure
@@ -117,3 +117,9 @@ are software regression tests, not empirical face-recognition measurements.
 The dashboard reports measured runtime rates and latency, with unmeasured accuracy
 and empty latency samples shown as unavailable. Software tests use controlled
 fixtures; they do not establish Pi performance or recognition accuracy.
+
+## Dashboard measurement details
+
+Save image evaluations as `reports/evaluation.json` in the application folder. The public `/api/evaluation` endpoint publishes aggregate results only (no person names, image paths, or individual predictions). It works independently of the camera. The dashboard refreshes results every polling cycle and displays test capture counts, invalid captures, known-person accuracy, unknown rejection, false acceptance/rejection, date and matching threshold. It recomputes correctness from prediction labels, counting invalid captures in the denominator. Camera timing reports are not accepted as accuracy evidence. Missing or malformed reports are explicitly unmeasured; changed matching thresholds are flagged.
+
+These are independent-image results from a separate evaluation gallery, not continuous accuracy of the deployed gallery. Confidence and access-allow rates are not accuracy. Run evaluations with the deployment generation and its activated environment, using genuinely independent known and unknown captures.

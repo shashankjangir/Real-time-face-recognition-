@@ -1047,3 +1047,26 @@ html.has-camera-dock body { padding-bottom: var(--camera-dock-space,320px); }
 .enrollment-progress { margin-bottom: 14px; font-size: 13px; color: var(--muted); }
 .enroll-morph input:focus-visible { outline: none; }
 @media (max-width: 500px) { #enroll-form .form-actions { gap: 10px; } .enroll-morph.is-expanded { flex-basis: 100%; } }
+
+.evaluation-help { margin: 20px 0; }
+.evaluation-help pre { max-width: 100%; overflow-x: auto; padding: 14px; background: var(--canvas); font-size: 12px; line-height: 1.6; }
+
+.people-history { margin-top: 36px; padding-top: 24px; border-top: 1px solid var(--line); }
+.people-history > summary { cursor: pointer; font-family: var(--display); font-size: 24px; }
+.people-history > summary span { display: block; margin: 8px 0 16px; font: 14px/1.5 system-ui, sans-serif; }
+.people-unlock, .people-toolbar { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; margin: 20px 0; }
+.people-unlock .form-field, .people-toolbar .form-field { flex: 1 1 180px; }
+.people-grid { display: grid; grid-template-columns: repeat(auto-fill,minmax(min(100%,210px),1fr)); gap: 16px; margin: 24px 0; }
+.person-card { min-width: 0; border: 1px solid var(--line); border-radius: 12px; padding: 12px; background: white; text-align: left; color: var(--ink); }
+.person-card:hover { border-color: var(--blue); }
+.person-card strong, .person-meta { display: block; overflow-wrap: anywhere; }
+.person-card strong { margin-top: 12px; }
+.person-meta { color: var(--muted); font-size: 12px; margin-top: 4px; }
+.person-photo { display: grid; place-items: center; aspect-ratio: 1; background: var(--canvas); border-radius: 8px; overflow: hidden; color: var(--muted); font-size: 13px; }
+.person-photo img { width: 100%; height: 100%; object-fit: contain; }
+.person-photos { display: grid; grid-template-columns: repeat(auto-fit,minmax(90px,144px)); gap: 8px; margin: 20px 0; }
+#person-form .form-field { margin: 16px 0; }
+#person-form input, #person-form select { width: 100%; min-width: 0; }
+#people-status, #person-message { margin-top: 16px; }
+#people-dialog > details { margin-top: 20px; }
+.people-unlock[hidden], #people-content[hidden] { display: none; }

@@ -75,6 +75,10 @@ async function updateStats() {
     text("jpeg-fps", number(metrics.unique_jpeg_fps) + " FPS");
     const counts = metrics.counts || {};
     text("drops", [counts.dropped, counts.stale, counts.out_of_order].map(v => v ?? "—").join(" / "));
+    text("latency-details", number(metrics.delivery_to_decision_latency?.p95_ms, 1) + " ms / " + (metrics.latency_sample_count ?? "—"));
+    text("queue-details", (metrics.queue_size ?? "—") + " / " + (metrics.queue_capacity ?? "—"));
+    text("runtime-details", number(metrics.duration_seconds, 0) + " s / " + (data.workers_active ?? "—"));
+    text("face-rate", number(metrics.face_decisions_per_second));
     text("metric-note", "Rates since startup. Capture and recognition are measured separately.");
     const camera = data.camera || {};
     if (typeof data.quality_threshold === "number") {
@@ -99,7 +103,7 @@ async function updateStats() {
     if ($("last-updated").textContent.startsWith("Updated ") && !$("last-updated").textContent.endsWith(" · stale"))
       text("last-updated", $("last-updated").textContent + " · stale");
     text("system-message", "Station unavailable. " + error.message); $("system-message").hidden = false;
-    ["capture-fps", "recognition-fps", "latency", "jpeg-fps", "drops", "identities-open"].forEach(id => text(id, "—"));
+    ["capture-fps", "recognition-fps", "latency", "jpeg-fps", "drops", "identities-open", "latency-details", "queue-details", "runtime-details", "face-rate"].forEach(id => text(id, "—"));
     text("metric-note", "Measurements unavailable until the station reconnects.");
     text("focus-state", "Focus mode unavailable"); text("camera-description", "Station unavailable");
   }
@@ -309,7 +313,7 @@ $("show-token").addEventListener("click", () => {
 });
 const enrollButton = $("enroll-button"), nameField = $("person-name").closest(".form-field");
 const passwordField = $("admin-token").closest(".form-field");
-$("admin-token").placeholder = "Enrollment password";
+$("admin-token").placeholder = "Password for " + (document.body.dataset.adminName || "shashank");
 const enrollMorph = document.createElement("div");
 enrollMorph.className = "enroll-morph";
 enrollMorph.id = "enroll-morph";
@@ -610,7 +614,21 @@ $("identities-open").addEventListener("click", async () => {
 $("identities-close").addEventListener("click", closeIdentities);
 $("identity-search").addEventListener("input", renderIdentities);
 function clock() { text("clock", new Date().toLocaleTimeString([], {hour12:false})); }
-async function poll() { if (!document.hidden) { await updateStats(); await loadHistory(); } setTimeout(poll, 4000); }
+function renderEvaluation(data) {
+  const percent = value => typeof value === "number" && Number.isFinite(value) ? (value * 100).toFixed(1) + "%" : "—";
+  const available = data.status === "success";
+  text("evaluation-accuracy", available ? percent(data.accuracy) : "Not measured");
+  text("evaluation-known", available ? percent(data.known_identity_accuracy) : "—");
+  text("evaluation-unknown", available ? percent(data.unknown_rejection_rate) : "—");
+  text("evaluation-errors", available ? percent(data.false_acceptance_rate) + " / " + percent(data.false_rejection_rate) : "—");
+  text("evaluation-samples", available ? `${data.correct_captures} correct of ${data.test_captures} / ${data.invalid_captures} invalid` : "—");
+  text("evaluation-note", available ? `${data.scope} Evaluated ${new Date(data.generated_at_utc).toLocaleString()}. Matching threshold: ${data.threshold}.${data.threshold_matches ? "" : " Warning: current matching threshold differs from the evaluation."}` : data.message || "Evaluation unavailable.");
+}
+async function updateEvaluation() {
+  try { renderEvaluation(await api("/api/evaluation")); }
+  catch (error) { renderEvaluation({status:"unavailable", message:error.message}); }
+}
+async function poll() { if (!document.hidden) { await Promise.allSettled([updateStats(), loadHistory(), updateEvaluation()]); } setTimeout(poll, 4000); }
 clock(); setInterval(clock, 1000); connectFeed(); poll();
 
 // Move the existing image and controls visually; never create another MJPEG client.

@@ -14,7 +14,7 @@ function element(id) {
 let requests = 0, fail = false, settle;
 const context = vm.createContext({
   $:element, busy:false,
-  document:{createElement:tag=>element(tag === "div" ? "morph" : tag),addEventListener(){}},
+  document:{body:{dataset:{adminName:"shashank"}},createElement:tag=>element(tag === "div" ? "morph" : tag),addEventListener(){}},
   setTimeout:fn=>{settle=fn;return 1;},clearTimeout(){},
   text:(id,value)=>{element(id).textContent=value;},
   number:value=>String(value), announcements:{enrolled(){}}, updateStats:async()=>{},

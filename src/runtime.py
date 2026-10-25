@@ -36,6 +36,7 @@ class RecognitionRuntime:
         self.jpeg_id = 0
         self.latest_committed = -1
         self.error = None
+        self.memory = None
         self.started_at = None
         self.ended_at = None
         self.capture_baseline = camera.frame_count
@@ -51,6 +52,10 @@ class RecognitionRuntime:
         self.engine.db_manager.create_session(self.session_id)
         self.started_at = time.monotonic()
         self.camera.start()
+        if self.records is None and not isinstance(self.camera.backend, SyntheticBackend):
+            from .unknown_tracking import UnknownMemory
+            self.memory = UnknownMemory(self.engine.db_manager)
+            self.memory.start()
         for worker in self.workers:
             worker.start()
         for name, target in [('FrameProducer', self._produce), ('SharedJPEGEncoder', self._encode)]:
@@ -153,7 +158,7 @@ class RecognitionRuntime:
                 self.counts['stale'] += 1
         return stale
 
-    def complete(self, frame_id, delivered, started, faces):
+    def complete(self, frame_id, delivered, started, faces, frame=None):
         # Serialize publication AND actions, so an older completion cannot act after
         # a newer frame has already committed its decision.
         with self.commit_lock:
@@ -165,6 +170,8 @@ class RecognitionRuntime:
                 with self.metrics_lock:
                     self.counts['out_of_order'] += 1
                 return
+            if self.memory is not None and config.UNKNOWN_CAPTURE_ENABLED and frame is not None:
+                self.memory.observe(frame, faces)
             self.coordinator.apply_frame(faces, frame_id, self.session_id)
             finished = time.monotonic()
             elapsed = (finished-delivered)*1000
@@ -188,7 +195,7 @@ class RecognitionRuntime:
         with self.metrics_lock:
             counts, samples = dict(self.counts), list(self.samples)
         captured = (self.capture_end if self.capture_end is not None else self.camera.frame_count)-self.capture_baseline
-        return dict(duration_seconds=elapsed, counts=dict(counts, captured=captured,
+        return dict(unknown_memory=self.memory.snapshot() if self.memory else dict(enabled=False), duration_seconds=elapsed, counts=dict(counts, captured=captured,
                     dropped=self.queue.dropped_count), capture_fps=captured/elapsed,
                     unique_jpeg_fps=counts['jpeg_encoded']/elapsed,
                     recognition_fps=counts['completed']/elapsed,
@@ -216,6 +223,8 @@ class RecognitionRuntime:
             if thread.ident is not None:
                 thread.join(timeout=5)
         self.camera.stop()
+        if self.memory is not None:
+            self.memory.stop()
         if any(t.is_alive() for t in self.threads + self.workers):
             raise RuntimeError('Runtime thread did not stop')
         self.engine.db_manager.close_session(self.session_id)

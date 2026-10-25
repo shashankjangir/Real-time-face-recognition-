@@ -96,7 +96,7 @@ def shutdown_pipeline():
 
 @app.route('/')
 def index():
-    return render_template("dashboard.html", quality_threshold=config.ENROLLMENT_MIN_QUALITY)
+    return render_template("dashboard.html", quality_threshold=config.ENROLLMENT_MIN_QUALITY, admin_name=config.ADMIN_NAME)
 
 
 @app.route('/stream.mjpg')
@@ -121,11 +121,18 @@ def api_live_recognition():
             unknown_names[id(uf)] = f"Unknown {idx}"
 
     response = jsonify(status='success', faces=[dict(
-        name=f.name if f.is_match and f.identity_id is not None else (unknown_names.get(id(f), 'Unknown') if has_mult_unknowns else 'Unknown'),
+        name=f.name if (f.is_match and f.identity_id is not None) or getattr(f, "unknown_id", None) else (unknown_names.get(id(f), 'Unknown') if has_mult_unknowns else 'Unknown'),
+        **({"unknown_id": f.unknown_id} if getattr(f, "unknown_id", None) else {}),
         identity_id=f.identity_id if f.is_match else None,
         recognized=bool(f.is_match and f.identity_id is not None)) for f in faces])
     response.headers['Cache-Control'] = 'no-store'
     return response
+
+
+@app.route('/api/evaluation')
+def api_evaluation():
+    from .evaluation import evaluation_summary
+    return jsonify(evaluation_summary())
 
 
 @app.route('/api/stats')
@@ -135,11 +142,14 @@ def api_stats():
     stats = db_manager.get_statistics(hours=24)
     telemetry = runtime.snapshot()
     latency = telemetry["delivery_to_decision_latency"]
+    from .evaluation import evaluation_summary
+    evaluation = evaluation_summary()
 
     return jsonify({
         'status': 'success',
         'identities_enrolled': stats.get('total_enrolled', len(recognition_engine.known_names)),
-        'classification_accuracy': None,
+        'classification_accuracy': evaluation.get('accuracy'),
+        'accuracy_scope': evaluation.get('scope', 'Not measured'),
         'camera': {'backend': type(camera_manager.backend).__name__,
                    'autofocus': bool(getattr(camera_manager.backend, 'autofocus_enabled', False)),
                    'resolution': list(camera_manager.get_resolution()) if hasattr(camera_manager, 'get_resolution') and callable(camera_manager.get_resolution) and isinstance(camera_manager.get_resolution(), (tuple, list)) else [config.CAMERA_WIDTH, config.CAMERA_HEIGHT]},
@@ -237,8 +247,88 @@ def require_administrator():
     if not pwd and request.form:
         pwd = request.form.get('password') or request.form.get('token')
 
-    if not pwd or not hmac.compare_digest(pwd.encode('utf-8'), configured_pwd.encode('utf-8')):
-        return jsonify({'status': 'error', 'message': 'Administrator authentication required.'}), 401, {'WWW-Authenticate': 'Bearer'}
+    if not isinstance(pwd, str) or not pwd or not hmac.compare_digest(pwd.encode('utf-8'), configured_pwd.encode('utf-8')):
+        return jsonify({'status': 'error', 'message': 'Enrollment password is missing or incorrect.'}), 401, {'WWW-Authenticate': 'Bearer'}
+
+
+def unknown_store():
+    from .unknowns import get_unknown_store
+    return get_unknown_store(db_manager or get_db_manager())
+
+
+@app.route('/api/unknowns', methods=['GET'])
+def api_unknowns():
+    auth_error = require_administrator()
+    if auth_error:
+        return auth_error
+    store = unknown_store()
+    store.expire()
+    try:
+        page = store.list_people(request.args.get('q', ''), request.args.get('status', ''),
+                                 int(request.args.get('offset', 0)))
+    except (TypeError, ValueError) as exc:
+        return jsonify(status='error', message=str(exc)), 400
+    known = [{'id': r['id'], 'name': r['name']} for r in store.db.get_all_identities()]
+    memory_error = runtime.memory.error if runtime is not None and getattr(runtime, 'memory', None) else None
+    return jsonify(status='success', **page, identities=known, retention_days=config.UNKNOWN_RETENTION_DAYS,
+                   capture_enabled=config.UNKNOWN_CAPTURE_ENABLED, storage_error=store.error or memory_error)
+
+
+@app.route('/api/unknowns/<int:person_id>/images/<int:sample_id>')
+def api_unknown_image(person_id, sample_id):
+    auth_error = require_administrator()
+    if auth_error:
+        return auth_error
+    store = unknown_store()
+    store.expire()
+    image = store.image(person_id, sample_id)
+    if image is None:
+        return jsonify(status='error', message='Image expired or was not found.'), 404
+    return Response(image, mimetype='image/jpeg', headers={'X-Content-Type-Options': 'nosniff'})
+
+
+@app.route('/api/unknowns/<int:person_id>/identify', methods=['POST'])
+def api_unknown_identify(person_id):
+    auth_error = require_administrator()
+    if auth_error:
+        return auth_error
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or (data.get('identity_id') is not None and type(data['identity_id']) is not int):
+        return jsonify(status='error', message='Provide a name or an enrolled identity ID.'), 400
+    store = unknown_store()
+    store.expire()
+    try:
+        identity_id = store.identify(person_id, data.get('name'), data.get('identity_id'), data.get('rename') is True)
+    except FileExistsError as exc:
+        return jsonify(status='error', message=str(exc)), 409
+    except LookupError as exc:
+        return jsonify(status='error', message=str(exc)), 404
+    except ValueError as exc:
+        return jsonify(status='error', message=str(exc)), 400
+    if recognition_engine is not None:
+        recognition_engine.reload_identities()
+    return jsonify(status='success', identity_id=identity_id, message='Identity confirmed and enrolled for normal access.',
+                   storage_error=store.error)
+
+
+@app.route('/api/unknowns/<int:person_id>', methods=['DELETE'])
+def api_unknown_delete(person_id):
+    auth_error = require_administrator()
+    if auth_error:
+        return auth_error
+    unknown_store().expire(person_id=person_id)
+    return jsonify(status='success', message='Automatic biometric archive deleted. Confirmed enrollments are managed separately.')
+
+
+@app.route('/api/unknowns/history.csv')
+def api_unknown_csv():
+    auth_error = require_administrator()
+    if auth_error:
+        return auth_error
+    store = unknown_store()
+    store.expire()
+    return Response(store.export_csv(), mimetype='text/csv', headers={
+        'Content-Disposition': 'attachment; filename=unknown_identity_history.csv'})
 
 
 

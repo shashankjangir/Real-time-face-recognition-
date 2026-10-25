@@ -6,6 +6,7 @@ producer-consumer worker threads, and real-time video annotation overlay.
 """
 
 import threading
+from functools import wraps
 import time
 import logging
 from typing import List, Dict, Tuple, Optional, Any
@@ -30,6 +31,17 @@ try:
 except ImportError:
     HAS_FACE_RECOGNITION = False
     face_recognition = None
+
+
+# dlib's module-global models are shared by workers and enrollment requests.
+_NATIVE_LOCK = threading.RLock()
+
+def native_serialized(method):
+    @wraps(method)
+    def serialized(*args, **kwargs):
+        with _NATIVE_LOCK:
+            return method(*args, **kwargs)
+    return serialized
 
 
 def unrotate_box(box_coords: Tuple[int, int, int, int], angle: float, shape: Tuple[int, int]) -> FaceBox:
@@ -94,6 +106,9 @@ class RecognizedFace:
     action_outcome: str = "not_requested"
     is_attentive: bool = True
     ear: float = 0.0
+    unknown_id: Optional[str] = None
+    landmarks: Any = None
+    detection_confidence: Optional[float] = None
 
 
 # ============================================================================
@@ -207,7 +222,7 @@ class AnnotationOverlay:
             elif face.reason == 'attention_required':
                 action_label = "attention required"
 
-            if known:
+            if known or getattr(face, "unknown_id", None):
                 display_name = face.name
             elif has_multiple_unknowns:
                 display_name = unknown_names.get(id(face), "Unknown")
@@ -292,6 +307,7 @@ class RecognitionEngine:
         if not HAS_FACE_RECOGNITION:
             raise RuntimeError("Recognition requires the face_recognition model; install requirements-face-recognition.txt.")
 
+    @native_serialized
     def check_attention(self, rgb: np.ndarray, box: FaceBox) -> Tuple[bool, float]:
         """Apple-style attention check using Eye Aspect Ratio (EAR)."""
         if not HAS_FACE_RECOGNITION or not hasattr(face_recognition, 'face_landmarks'):
@@ -311,7 +327,8 @@ class RecognitionEngine:
             pass
         return False, 0.0
 
-    def detect_and_extract(self, frame_bgr, strict=False):
+    @native_serialized
+    def detect_and_extract(self, frame_bgr, strict=False, with_metadata=False):
         self.ensure_model_available()
         try:
             rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
@@ -448,11 +465,13 @@ class RecognitionEngine:
     def process_frame(self, frame_bgr: np.ndarray) -> List[RecognizedFace]:
         """Run full detection and verification pipeline on a frame."""
         t_start = time.monotonic()
-        detections = self.detect_and_extract(frame_bgr)
+        detections = self.detect_and_extract(frame_bgr, with_metadata=True)
         results: List[RecognizedFace] = []
 
         rgb = None
-        for box, embedding in detections:
+        for detection in detections:
+            box, embedding = detection[:2]
+            metadata = detection[2] if len(detection) > 2 else {}
             is_match, name, conf, dist, ident_id = self.match_embedding(embedding)
             t_infer = (time.monotonic() - t_start) * 1000.0
 
@@ -476,7 +495,9 @@ class RecognitionEngine:
                 identity_id=ident_id,
                 inference_time_ms=t_infer,
                 is_attentive=is_attentive,
-                ear=ear_val
+                ear=ear_val,
+                landmarks=metadata.get("landmarks"),
+                detection_confidence=metadata.get("confidence")
             ))
 
         # Decide if frame has single or multiple unknown people and series them if multiple
@@ -563,7 +584,7 @@ class RecognitionWorker(threading.Thread):
                 started = time.monotonic()
                 results = self.engine.process_frame(frame)
                 if self.runtime:
-                    self.runtime.complete(frame_id, delivered_at, started, results)
+                    self.runtime.complete(frame_id, delivered_at, started, results, frame)
                     continue
                 self.coordinator.apply_frame(results, frame_id, self.session_id)
                 self.engine.overlay.update(results, latency_ms=max((f.inference_time_ms for f in results), default=0), frame_id=frame_id)

@@ -57,6 +57,16 @@ class DashboardTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 400)
                 self.assertEqual(config.ENROLLMENT_MIN_QUALITY, before)
 
+    def test_default_enrollment_password_is_accepted(self):
+        with patch.object(config, 'ADMIN_ENROLLMENT_TOKEN', '123456789'):
+            response = self.client.post('/api/config/quality', json={'threshold': 0.70},
+                                        headers={'Authorization': 'Bearer 123456789'})
+            self.assertEqual(response.status_code, 200)
+            response = self.client.post('/api/config/quality', json={'threshold': 0.70},
+                                        headers={'Authorization': 'Bearer incorrect'})
+            self.assertEqual(response.status_code, 401)
+            self.assertIn('password', response.get_json()['message'])
+
     def test_quality_threshold_config_endpoint(self):
         r = self.client.get('/api/config/quality')
         self.assertEqual(r.status_code, 200)
