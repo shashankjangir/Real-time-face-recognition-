@@ -6,11 +6,12 @@ The active implementation is in `src/`; earlier versions are preserved in
 ## Local checks
 
 Install the [core dependencies](requirements.txt) into a virtual environment.
-The [model dependency](requirements-face-recognition.txt) is required for real
+The [face models](models/README.md) are required for real
 face enrollment, but tests mock real-model behavior where appropriate.
 
 ```bash
 python scripts/run_tests.py
+node tests/test_speech.js
 ```
 
 The runner uses temporary storage and the synthetic camera so development checks
@@ -30,7 +31,7 @@ documentation use the [MIT License](LICENSE); preserve applicable third-party no
 
 ## Continuous integration
 
-The [software test workflow](.github/workflows/tests.yml) runs the test runner and
-syntax checks on Ubuntu and Windows with Python 3.11 and 3.12 for pushes and pull
-requests. It installs core dependencies only; model and camera behavior are mocked
+The [software test workflow](.github/workflows/tests.yml) runs the test runner, speech
+tests and syntax checks on Ubuntu and Windows with Python 3.11, 3.12 and 3.14 for pushes
+and pull requests. It installs core dependencies only; model and camera behavior are mocked
 where needed. CI results do not establish Pi performance or face-recognition accuracy.

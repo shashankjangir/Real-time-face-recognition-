@@ -1,0 +1,19 @@
+{% extends "base.html" %}{% block title %}Staff{% endblock %}
+{% block scripts %}<script defer src="{{ url_for('static', filename='staff.js') }}"></script>{% endblock %}
+{% block content %}
+<h1 class="visually-hidden">Staff</h1><p class="note" id="problem" role="alert" hidden></p>
+<div class="columns staff"><div class="column">
+<section class="card stack"><div class="row between"><h2>At the door</h2><span class="pill" id="result" hidden></span></div>
+<div class="empty" id="nobody"><h3 id="nobody-title">Connecting…</h3><p class="muted" id="nobody-text"></p></div>
+<div class="stack" id="latest" hidden><div class="faces"><figure id="live"></figure><figure id="enrolled"></figure></div>
+<div class="row between"><div><h3 id="name"></h3><span class="num muted" id="roll"></span></div><button id="latest-coupons" type="button" hidden>Coupons</button><button class="danger" id="wrong" type="button" hidden>Not this person</button></div>
+<p class="small muted" id="hint" hidden>Compare the two faces. If they differ, “Not this person” cancels the meal and keeps the photo.</p></div></section>
+<section class="card stack"><h2>Failed attempts</h2><ul class="list tall" id="attempts"><li class="muted">Loading…</li></ul></section></div>
+<div class="column"><section class="card stack"><h2>Needs you</h2><ul class="list" id="waiting" aria-live="polite"><li class="muted">Loading…</li></ul></section>
+<section class="card stack"><h2>Approve someone</h2><label>Name or roll number<input id="find" type="search" autocomplete="off"></label><ul class="list" id="found"></ul><div class="row between"><span class="small muted">Not enrolled, with a paper coupon?</span><button id="guest" type="button">Guest with coupon</button></div></section>
+<section class="card stack"><h2>Today</h2><div class="stats" id="counts"></div><p class="small muted" id="people-count"></p><div class="row"><a class="button" href="{{ url_for('door.page') }}">Open door screen</a></div></section></div></div>
+<dialog id="coupon-dialog" aria-labelledby="coupon-title"><div class="stack"><div class="row between"><h2 id="coupon-title"></h2><button class="quiet" data-close type="button">Close</button></div>
+<div class="stats"><div><b id="coupon-balance">–</b>Coupons left</div><div><b id="coupon-spent">–</b>Spent so far</div></div>
+<label>How many<select id="coupon-quantity">{% for n in range(1, 11) %}<option>{{ n }}</option>{% endfor %}</select></label><div class="row" id="coupon-items"></div><p class="status" id="coupon-status" role="status"></p>
+<div class="row"><button id="coupon-booklet" type="button">Add ₹500 booklet</button></div><ul class="list small tall" id="coupon-entries"></ul></div></dialog>
+{% endblock %}

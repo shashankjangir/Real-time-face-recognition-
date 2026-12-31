@@ -1,0 +1,10 @@
+{% extends "base.html" %}{% block title %}My account{% endblock %}
+{% block scripts %}<script defer src="{{ url_for('static', filename='accounts.js') }}"></script>{% endblock %}
+{% block content %}
+<section class="card narrow stack"><h1>My account</h1><p class="muted">{{ user.username }}, {{ user.role }}</p>
+<form id="own-password-form"><input type="hidden" autocomplete="username" value="{{ user.username }}">
+<label>Current password<input id="current" type="password" autocomplete="current-password" required></label>
+<label>New password, at least {{ minimum }} characters<input id="new" type="password" minlength="{{ minimum }}" autocomplete="new-password" required></label>
+<label>Repeat new password<input id="repeat" type="password" autocomplete="new-password" required></label>
+<p class="status" id="form-status" role="alert"></p><button class="main" type="submit">Change password</button></form></section>
+{% endblock %}

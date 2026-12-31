@@ -8,111 +8,20 @@ import threading
 import logging
 from datetime import datetime, timedelta
 from typing import List, Dict, Tuple, Optional, Any
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from pathlib import Path
 from queue import Queue
 import os
 import uuid
 
-try:
-    from . import config
-except (ImportError, ValueError):
-    import config
+from . import config, migrations
+from .auth import Accounts
+from .coupons import Coupons
+from .fees import Fees
+from .meals import Meals
+from .people import People, like_pattern
 
 logger = logging.getLogger(__name__)
-
-# ============================================================================
-# DATABASE SCHEMA & STRATEGIC INDEXES
-# ============================================================================
-SCHEMA_SQL = """
--- Identities table: Enrolled individuals with 128D embedding vectors
-CREATE TABLE IF NOT EXISTS identities (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT UNIQUE NOT NULL,
-    encoding BLOB NOT NULL,
-    enrollment_date TEXT NOT NULL,
-    quality_score REAL DEFAULT 1.0,
-    photo_path TEXT,
-    notes TEXT,
-    created_at TEXT DEFAULT CURRENT_TIMESTAMP
-);
-
--- Enrollment history: Track re-enrollments and multi-sample embeddings
-CREATE TABLE IF NOT EXISTS enrollment_history (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    identity_id INTEGER NOT NULL,
-    photo_path TEXT,
-    encoding BLOB NOT NULL,
-    quality_score REAL,
-    timestamp TEXT NOT NULL,
-    status TEXT DEFAULT 'completed',
-    notes TEXT,
-    FOREIGN KEY (identity_id) REFERENCES identities(id) ON DELETE CASCADE
-);
-
--- Access log: Real-time authentication transactions
-CREATE TABLE IF NOT EXISTS access_log (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    identity_id INTEGER,
-    name TEXT NOT NULL,
-    timestamp TEXT NOT NULL,
-    confidence REAL NOT NULL,
-    frame_id INTEGER,
-    detection_model TEXT DEFAULT 'hog',
-    match_distance REAL,
-    session_id TEXT,
-    status TEXT DEFAULT 'verified',
-    FOREIGN KEY (identity_id) REFERENCES identities(id) ON DELETE SET NULL
-);
-
--- Sessions: Access control service execution sessions
-CREATE TABLE IF NOT EXISTS sessions (
-    id TEXT PRIMARY KEY,
-    start_time TEXT NOT NULL,
-    end_time TEXT,
-    total_recognitions INTEGER DEFAULT 0,
-    unique_identities INTEGER DEFAULT 0,
-    status TEXT DEFAULT 'active'
-);
-
--- System performance metrics: Hardware latency and throughput telemetry
-CREATE TABLE IF NOT EXISTS performance_metrics (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    timestamp TEXT NOT NULL,
-    frame_latency_ms REAL,
-    recognition_latency_ms REAL,
-    fps REAL,
-    queue_size INTEGER,
-    memory_mb REAL,
-    identities_count INTEGER,
-    notes TEXT
-);
-
--- ============================================================================
--- STRATEGIC B-TREE INDEXES FOR REAL-TIME TRANSACTIONS & REPORTING
--- ============================================================================
-CREATE INDEX IF NOT EXISTS idx_identities_name ON identities(name);
-CREATE INDEX IF NOT EXISTS idx_identities_created_at ON identities(created_at);
-
-CREATE INDEX IF NOT EXISTS idx_enrollment_identity_id ON enrollment_history(identity_id);
-CREATE INDEX IF NOT EXISTS idx_enrollment_timestamp ON enrollment_history(timestamp);
-
--- Access log indexes (Ensures <5ms query times across 100k+ access records)
-CREATE INDEX IF NOT EXISTS idx_access_log_name ON access_log(name);
-CREATE INDEX IF NOT EXISTS idx_access_log_timestamp ON access_log(timestamp);
-CREATE INDEX IF NOT EXISTS idx_access_log_confidence ON access_log(confidence);
-CREATE INDEX IF NOT EXISTS idx_access_log_identity_id ON access_log(identity_id);
-CREATE INDEX IF NOT EXISTS idx_access_log_session_id ON access_log(session_id);
-CREATE INDEX IF NOT EXISTS idx_access_log_status ON access_log(status);
-
--- Composite indexes for high-frequency dashboard and CSV date-range queries
-CREATE INDEX IF NOT EXISTS idx_access_log_name_time 
-    ON access_log(name, timestamp);
-CREATE INDEX IF NOT EXISTS idx_access_log_time_status 
-    ON access_log(timestamp, status);
-
-CREATE INDEX IF NOT EXISTS idx_sessions_start_time ON sessions(start_time);
-CREATE INDEX IF NOT EXISTS idx_metrics_timestamp ON performance_metrics(timestamp);
-"""
 
 # ============================================================================
 # THREAD-SAFE CONNECTION POOL
@@ -124,7 +33,7 @@ class DatabasePool:
         self.db_file = db_file
         self.pool_size = pool_size
         self.available: Queue = Queue(maxsize=pool_size)
-        self.lock = threading.Lock()
+        self.closed = False
         self.memory_uri = f"file:{uuid.uuid4().hex}?mode=memory&cache=shared"
 
         for _ in range(pool_size):
@@ -149,6 +58,8 @@ class DatabasePool:
             )
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
+        # Overwrite deleted rows, so removed face data cannot be recovered from the file.
+        conn.execute("PRAGMA secure_delete = ON")
 
         # Enable Write-Ahead Logging (WAL) for concurrent read/write throughput
         if config.ENABLE_WAL_MODE and self.db_file != ":memory:":
@@ -167,9 +78,13 @@ class DatabasePool:
         try:
             yield conn
         finally:
-            self.available.put(conn)
+            if self.closed:
+                conn.close()
+            else:
+                self.available.put(conn)
 
     def close_all(self):
+        self.closed = True  # Connections still in use close when they are returned.
         while not self.available.empty():
             try:
                 conn = self.available.get_nowait()
@@ -191,97 +106,44 @@ class DatabaseManager:
             os.makedirs(os.path.dirname(os.path.abspath(self.db_file)), exist_ok=True)
             
         self.pool = DatabasePool(self.db_file, pool_size=config.DB_POOL_SIZE)
-        self._initialize_schema()
+        try:
+            self._initialize_schema()
+        except BaseException:
+            self.pool.close_all()
+            raise
+        self.people = People(self)
+        self.accounts = Accounts(self)
+        self.meals = Meals(self)
+        self.fees = Fees(self)
+        self.coupons = Coupons(self)
 
     def _initialize_schema(self):
-        """Execute DDL statements and create indexes."""
+        """Create the tables, converting a database from an older version first."""
         with self.pool.get_connection() as conn:
-            cursor = conn.cursor()
-            for stmt in SCHEMA_SQL.split(';'):
-                stmt = stmt.strip()
-                if stmt:
-                    cursor.execute(stmt)
-            columns = {row['name'] for row in conn.execute("PRAGMA table_info(access_log)")}
-            for name in ('decision', 'reason', 'action_outcome', 'action_detail', 'event_key'):
-                if name not in columns:
-                    conn.execute(f"ALTER TABLE access_log ADD COLUMN {name} TEXT")
-            conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_access_event ON access_log(event_key)")
-            conn.commit()
+            migrations.prepare(conn, self.db_file)
             logger.info("Database schema and indexes verified.")
 
-    # ========================================================================
-    # IDENTITY MANAGEMENT
-    # ========================================================================
-    def add_identity(self, name: str, encoding: bytes, quality_score: float = 1.0,
-                     photo_path: str = None, notes: str = None) -> int:
-        """Enroll or update a person's 128D facial representation."""
-        now = datetime.now().isoformat()
+    @contextmanager
+    def transaction(self):
+        """All changes inside are saved together, or none are."""
         with self.pool.get_connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
-                cursor = conn.cursor()
-                # Upsert into identities
-                cursor.execute("""
-                    INSERT INTO identities (name, encoding, enrollment_date, quality_score, photo_path, notes)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(name) DO UPDATE SET
-                        encoding = excluded.encoding,
-                        enrollment_date = excluded.enrollment_date,
-                        quality_score = excluded.quality_score,
-                        photo_path = COALESCE(excluded.photo_path, identities.photo_path),
-                        notes = COALESCE(excluded.notes, identities.notes)
-                """, (name, encoding, now, quality_score, photo_path, notes))
-    
-                identity_id = conn.execute("SELECT id FROM identities WHERE name = ?", (name,)).fetchone()["id"]
-    
-                # Add to enrollment history
-                if identity_id:
-                    cursor.execute("""
-                        INSERT INTO enrollment_history (identity_id, photo_path, encoding, quality_score, timestamp, status, notes)
-                        VALUES (?, ?, ?, ?, ?, 'completed', ?)
-                    """, (identity_id, photo_path, encoding, quality_score, now, notes))
-    
-                conn.commit()
-                return identity_id
-            except Exception:
-                conn.rollback()
+                yield conn
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
                 raise
 
-    def get_identity_by_name(self, name: str) -> Optional[Dict]:
-        with self.pool.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute("SELECT * FROM identities WHERE name = ?", (name,))
-            row = cursor.fetchone()
-            return dict(row) if row else None
-
-    def get_identity_by_id(self, identity_id: int) -> Optional[Dict]:
-        with self.pool.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute("SELECT * FROM identities WHERE id = ?", (identity_id,))
-            row = cursor.fetchone()
-            return dict(row) if row else None
-
-    def get_all_identities(self) -> List[Dict]:
-        with self.pool.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute("SELECT id, name, encoding, enrollment_date, quality_score, photo_path, notes, created_at FROM identities ORDER BY name ASC")
-            return [dict(row) for row in cursor.fetchall()]
-
-    def delete_identity(self, name_or_id) -> bool:
-        with self.pool.get_connection() as conn:
-            cursor = conn.cursor()
-            if isinstance(name_or_id, int) or (isinstance(name_or_id, str) and name_or_id.isdigit()):
-                cursor.execute("DELETE FROM identities WHERE id = ?", (int(name_or_id),))
-            else:
-                cursor.execute("DELETE FROM identities WHERE name = ?", (str(name_or_id),))
-            conn.commit()
-            return cursor.rowcount > 0
-
-    def get_identity_count(self) -> int:
-        with self.pool.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute("SELECT COUNT(*) AS total FROM identities")
-            return cursor.fetchone()['total']
+    def purge_deleted_data(self):
+        """Clear deleted face data from everything except the main file, which overwrites it itself."""
+        if self.db_file != ":memory:":
+            with self.pool.get_connection() as conn:
+                # The write-ahead log still holds the old rows until it is emptied.
+                if conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
+                    logger.warning("Database busy; deleted face data leaves the WAL file at the next checkpoint.")
+        # Older versions copied every face into this file. Nothing reads it any more.
+        Path(config.ENCODINGS_FILE).unlink(missing_ok=True)
 
     # ========================================================================
     # ACCESS LOGGING & TRANSACTIONS
@@ -289,11 +151,11 @@ class DatabaseManager:
     def log_recognition(self, identity_id: Optional[int], name: str, confidence: float,
                         match_distance: float = 0.0, status: str = 'verified',
                         frame_id: Optional[int] = None, session_id: Optional[str] = None,
-                        detection_model: str = 'hog', decision=None, reason=None,
-                        action_outcome=None, action_detail=None, event_key=None) -> int:
-        """Insert access record with transaction timestamp."""
-        now = datetime.now().isoformat()
-        with self.pool.get_connection() as conn:
+                        detection_model: str = config.FACE_MODEL, decision=None, reason=None,
+                        action_outcome=None, action_detail=None, event_key=None, conn=None, now=None) -> int:
+        """Insert access record, inside the caller's transaction if a connection is given."""
+        now = now or datetime.now().isoformat()
+        with nullcontext(conn) if conn else self.pool.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("""
                 INSERT INTO access_log (
@@ -303,7 +165,6 @@ class DatabaseManager:
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (identity_id, name, now, confidence, frame_id, detection_model, match_distance, session_id, status,
                   decision, reason, action_outcome, action_detail, event_key))
-            conn.commit()
             return cursor.lastrowid
 
     def update_action_outcome(self, log_id, outcome, detail=None):
@@ -311,18 +172,30 @@ class DatabaseManager:
             conn.execute("UPDATE access_log SET action_outcome=?, action_detail=? WHERE id=?",
                          (outcome, detail, log_id))
 
-    def get_recent_logs(self, limit: int = 50, name: str = None, hours: int = 24) -> List[Dict]:
+    # Names can repeat, so every record also carries the roll number.
+    LOG_QUERY = """SELECT access_log.*, people.roll_number FROM access_log
+                   LEFT JOIN people ON people.id = access_log.identity_id"""
+
+    def get_recent_logs(self, limit: int = 50, name: str = None, hours: int = 24, offset: int = 0,
+                        decision: str = None, search: str = "") -> List[Dict]:
         """Fetch latest authentication records using indexed timestamp lookup."""
         since_time = (datetime.now() - timedelta(hours=hours)).isoformat()
-        query = "SELECT * FROM access_log WHERE timestamp >= ?"
+        query = self.LOG_QUERY + " WHERE access_log.timestamp >= ?"
         params: List[Any] = [since_time]
 
         if name:
-            query += " AND name = ?"
-            params.append(name)
+            query += " AND (access_log.name = ? OR people.roll_number = ?)"
+            params += [name, name.strip().upper()]
 
-        query += " ORDER BY timestamp DESC LIMIT ?"
-        params.append(limit)
+        if decision:
+            query += " AND access_log.decision = ?"
+            params.append(decision)
+        if search.strip():
+            query += " AND (access_log.name LIKE ? ESCAPE '\\' OR people.roll_number LIKE ? ESCAPE '\\')"
+            params += [like_pattern(search)] * 2
+
+        query += " ORDER BY access_log.timestamp DESC, access_log.id DESC LIMIT ? OFFSET ?"
+        params += [limit, offset]
 
         with self.pool.get_connection() as conn:
             cursor = conn.cursor()
@@ -333,20 +206,20 @@ class DatabaseManager:
                                name: str = None, status: str = None,
                                min_confidence: float = 0.0) -> List[Dict]:
         """Query access logs across date range leveraging composite index."""
-        query = "SELECT * FROM access_log WHERE timestamp >= ? AND timestamp <= ?"
+        query = self.LOG_QUERY + " WHERE access_log.timestamp >= ? AND access_log.timestamp <= ?"
         params: List[Any] = [start_date, end_date]
 
         if name:
-            query += " AND name = ?"
-            params.append(name)
+            query += " AND (access_log.name = ? OR people.roll_number = ?)"
+            params += [name, name.strip().upper()]
         if status:
-            query += " AND status = ?"
+            query += " AND access_log.status = ?"
             params.append(status)
         if min_confidence > 0.0:
             query += " AND confidence >= ?"
             params.append(min_confidence)
 
-        query += " ORDER BY timestamp ASC"
+        query += " ORDER BY access_log.timestamp ASC"
 
         with self.pool.get_connection() as conn:
             cursor = conn.cursor()
@@ -365,7 +238,7 @@ class DatabaseManager:
             cursor.execute("""
                 SELECT 
                     COUNT(*) as total_recognitions,
-                    COUNT(DISTINCT name) as unique_identities,
+                    COUNT(DISTINCT identity_id) as unique_identities,
                     AVG(confidence) as avg_confidence,
                     AVG(match_distance) as avg_match_distance,
                     SUM(CASE WHEN status = 'verified' THEN 1 ELSE 0 END) as verified_count,
@@ -382,7 +255,8 @@ class DatabaseManager:
             verified = row['verified_count'] or 0
             rejected = row['rejected_count'] or 0
 
-            cursor.execute("SELECT COUNT(*) as total_enrolled FROM identities")
+            cursor.execute("""SELECT COUNT(DISTINCT person_id) as total_enrolled FROM usable_faces
+                              JOIN people ON people.id = person_id WHERE status = 'active'""")
             enrolled = cursor.fetchone()['total_enrolled']
 
             return {
@@ -408,6 +282,11 @@ class DatabaseManager:
             conn.commit()
             return session_id
 
+    def mark_interrupted_sessions(self) -> int:
+        """Label sessions left open by a crash or power cut; their end time is unknown."""
+        with self.pool.get_connection() as conn:
+            return conn.execute("UPDATE sessions SET status = 'interrupted' WHERE status = 'active'").rowcount
+
     def close_session(self, session_id: str):
         now = datetime.now().isoformat()
         with self.pool.get_connection() as conn:
@@ -416,7 +295,7 @@ class DatabaseManager:
                 UPDATE sessions 
                 SET end_time = ?, status = 'closed',
                     total_recognitions = (SELECT COUNT(*) FROM access_log WHERE session_id = ?),
-                    unique_identities = (SELECT COUNT(DISTINCT name) FROM access_log WHERE session_id = ?)
+                    unique_identities = (SELECT COUNT(DISTINCT identity_id) FROM access_log WHERE session_id = ?)
                 WHERE id = ?
             """, (now, session_id, session_id, session_id))
             conn.commit()
@@ -456,3 +335,12 @@ def get_db_manager(db_file: str = None) -> DatabaseManager:
         if _db_manager_instance is None or (db_file and _db_manager_instance.db_file != db_file):
             _db_manager_instance = DatabaseManager(db_file=db_file)
         return _db_manager_instance
+
+
+def close_db_manager():
+    """Close the shared database, which also moves WAL records into the main file."""
+    global _db_manager_instance
+    with _db_lock:
+        if _db_manager_instance is not None:
+            _db_manager_instance.close()
+            _db_manager_instance = None

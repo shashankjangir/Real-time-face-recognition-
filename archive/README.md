@@ -16,3 +16,5 @@ files; do not use them against the current working database.
 
 Private session notes are retained locally in `archive/local/`, which is ignored
 by Git. No legacy source files were discarded during the reorganization.
+
+- [dlib-engine](dlib-engine/README.md): the face engine used before SCRFD and ArcFace.

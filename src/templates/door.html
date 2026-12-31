@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Door · Mess station</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='station.css') }}">
+<script defer src="{{ url_for('static', filename='station.js') }}"></script><script defer src="{{ url_for('static', filename='speech.js') }}"></script><script defer src="{{ url_for('static', filename='door.js') }}"></script>
+</head>
+<body class="door">
+<header><span id="meal">Connecting…</span><span class="pill wait" id="simulated" hidden>Simulated door</span><time class="num" id="time"></time></header>
+<main>
+<section class="camera" aria-label="Camera"><p id="camera-off">No picture</p><img id="camera" alt="Live camera" hidden><svg id="guide" viewBox="0 0 116 146" aria-hidden="true" hidden><rect x="2" y="2" width="112" height="142" rx="56" fill="none" stroke="#fff" stroke-width="3" stroke-dasharray="8 8"/></svg></section>
+<section class="result" id="result" data-tone="idle"><div aria-live="assertive"><svg class="tick" viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="#fff" stroke-width="5"/><path d="M19 33l9 9 18-20" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></svg><svg class="cross" viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="#fff" stroke-width="5"/><path d="M22 22l20 20M42 22L22 42" stroke="#fff" stroke-width="6" stroke-linecap="round"/></svg><h1 id="title">Connecting…</h1><p id="message"></p></div>
+<div class="row"><button id="use-roll" type="button" hidden>Roll number</button><button id="use-pin" type="button">Use PIN</button><button id="call" type="button">Call staff</button></div></section>
+<section class="pad" id="pad" aria-labelledby="pad-title" hidden><h2 id="pad-title"></h2><output id="typed" aria-live="polite"></output><p id="pad-status" role="alert"></p><div class="keys" id="keys"></div><div class="row"><button id="pad-cancel" type="button">Cancel</button><button class="main" id="pad-next" type="button">Next</button></div></section>
+</main>
+<section class="start" id="start"><h1>Door screen</h1><p class="muted">Touch once to go full screen and turn on the voice.</p><button class="main" type="button">Start</button></section>
+</body></html>

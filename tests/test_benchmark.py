@@ -66,7 +66,7 @@ class BenchmarkTests(unittest.TestCase):
         self.assertFalse(result['targets']['accuracy_above_95_percent'])
 
     def test_missing_model_cannot_use_fallback(self):
-        with patch.object(benchmark.recognition, 'HAS_FACE_RECOGNITION', False):
+        with patch.object(benchmark.face_model, 'problem', return_value='The face models are missing.'):
             with self.assertRaises(RuntimeError):
                 benchmark.require_real_model()
 
@@ -79,7 +79,7 @@ class BenchmarkTests(unittest.TestCase):
     def test_image_predictions_use_labels_and_strict_detection(self):
         engine = Mock()
         engine.known_names = ['Alice']
-        engine.detect_and_extract.side_effect = [ValueError('No face'), [(None, np.ones(128))]]
+        engine.detect_and_extract.side_effect = [ValueError('No face'), [(None, np.ones(512))]]
         engine.match_embedding.return_value = (False, 'Unknown', 0.1, 0.9, None)
         records = [dict(split='test', name=name, image='image', sha256='hash', session='day2') for name in ('Alice', 'Unknown')]
         with patch.object(benchmark, 'read_image', return_value=np.zeros((10, 10, 3))):
@@ -129,16 +129,15 @@ class BenchmarkTests(unittest.TestCase):
                 self.assertEqual(benchmark.main(['--manifest', 'manifest.csv', '--output', str(output)]), 1)
             self.assertTrue(output.exists())
 
-    def test_gallery_does_not_sync_live_cache(self):
+    def test_gallery_does_not_use_live_enrollment(self):
         engine = Mock()
         db = Mock()
         records = [dict(split='enroll', name='Alice', image='photo')]
-        embedding = np.ones(128, dtype=np.float32)
-        with patch.object(benchmark, 'RecognitionEngine', return_value=engine), patch.object(benchmark, 'read_image', return_value=np.zeros((10, 10, 3))), patch.object(benchmark, 'validate_enrollment_frame', return_value=(embedding, 0.8)), patch('src.enroll.sync_to_pickle') as sync:
+        embedding = np.ones(512, dtype=np.float32)
+        with patch.object(benchmark, 'RecognitionEngine', return_value=engine), patch.object(benchmark, 'read_image', return_value=np.zeros((10, 10, 3))), patch.object(benchmark, 'validate_enrollment_frame', return_value=(embedding, 0.8)):
             self.assertIs(benchmark.build_gallery(records, db), engine)
-            sync.assert_not_called()
-        db.add_identity.assert_called_once()
-        self.assertEqual(db.add_identity.call_args.kwargs['quality_score'], 0.8)
+        db.people.add.assert_called_once_with('Alice', 'EVAL-0')
+        self.assertEqual(db.people.add_face.call_args.args[2], 0.8)
         engine.reload_identities.assert_called_once()
 
 

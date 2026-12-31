@@ -7,11 +7,11 @@ and Raspberry Pi hardware. Target metrics are not verified performance claims.
 
 ## Implemented software
 
-- Pretrained 128D face embeddings, vectorized cosine matching and explicit model errors.
+- Pretrained SCRFD detection and 512-number ArcFace embeddings, vectorized cosine matching and explicit model errors.
 - Real camera backends with correct Picamera2 colour handling; simulation is opt-in.
 - Administrator-protected web enrollment with single-face and image-quality checks.
 - Atomic identity/history updates and foreign keys on every SQLite connection.
-- Shared policy, action cooldown, event deduplication and audit reasons/outcomes.
+- Shared policy, event deduplication and audit reasons/outcomes.
 - Browser-independent frame submission with unique IDs and monotonic timestamps.
 - Bounded queues, stale-frame rejection and ordered decision publication.
 - One JPEG encoder shared across viewers, with measured runtime telemetry.

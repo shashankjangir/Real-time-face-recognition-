@@ -1,0 +1,2 @@
+{% extends "base.html" %}{% block title %}Not allowed{% endblock %}
+{% block content %}<section class="card empty"><h1>Not allowed</h1><p class="muted">{{ message }}</p><div class="row"><a class="button main" href="{{ url_for('index') }}">Go back</a></div></section>{% endblock %}

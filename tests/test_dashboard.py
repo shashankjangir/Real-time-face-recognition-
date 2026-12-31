@@ -9,6 +9,7 @@ from src import config
 from src.camera import Picamera2Backend, SyntheticBackend
 from src.enroll import face_quality_report, assess_face_quality
 from src.recognition_engine import FaceBox
+from helpers import memory_db, sign_in
 web = importlib.import_module('src.app')
 
 
@@ -20,31 +21,35 @@ class DashboardTests(unittest.TestCase):
         self.camera = Mock(backend=object())
         self.camera.get_frame.return_value = self.frame
         self.engine = Mock()
-        self.engine.detect_and_extract.return_value = [(self.box, np.ones(128))]
+        self.engine.detect_and_extract.return_value = [(self.box, np.ones(512))]
         self.init = self.enterContext(patch.object(web, 'initialize_pipeline'))
         self.enterContext(patch.object(web, 'camera_manager', self.camera))
         self.enterContext(patch.object(web, 'recognition_engine', self.engine))
-        self.enterContext(patch.object(config, 'ADMIN_ENROLLMENT_TOKEN', 'test-token'))
+        self.db = memory_db(self)
+        self.enterContext(patch.object(web, 'get_db_manager', return_value=self.db))
+        sign_in(self.client, self.db)
 
-    def quality(self, token='test-token'):
-        return self.client.post('/api/enrollment/quality', headers={'Authorization':'Bearer '+token})
+    def quality(self):
+        return self.client.post('/api/enrollment/quality')
 
     def test_dashboard_renders_without_camera_and_assets_are_local(self):
-        response = self.client.get('/')
+        self.assertEqual(self.client.get('/').headers['Location'], '/staff')
+        response = self.client.get('/history')
         self.assertEqual(response.status_code, 200)
         self.init.assert_not_called()
-        self.assertIn(b'Check face quality', response.data)
+        self.assertIn(b'Name or roll number', response.data)
         self.assertNotIn(b'fonts.googleapis.com', response.data)
-        for path in ['/static/dashboard.css','/static/dashboard.js','/static/fonts/SpaceGrotesk.ttf']:
+        for path in ['/static/station.css','/static/door.js','/static/staff.js','/static/history.js','/static/settings.js','/static/speech.js','/static/station.js','/static/people.js','/static/accounts.js','/static/fonts/inter-latin.woff2']:
             response = self.client.get(path)
             self.assertEqual(response.status_code, 200)
             response.close()
 
     def test_quality_requires_administrator_before_camera_access(self):
-        self.assertEqual(self.quality('wrong').status_code, 401)
+        sign_in(self.client, self.db, 'staff')
+        self.assertEqual(self.quality().status_code, 403)
+        self.client.delete_cookie('station_login')
+        self.assertEqual(self.quality().status_code, 401)
         self.init.assert_not_called()
-        with patch.object(config, 'ADMIN_ENROLLMENT_TOKEN', ''):
-            self.assertEqual(self.quality().status_code, 503)
 
     def test_report_explains_blur_without_lowering_threshold(self):
         report = self.quality().get_json()
@@ -63,7 +68,7 @@ class DashboardTests(unittest.TestCase):
         self.assertTrue(report['ready'])
 
     def test_diagnostics_reject_missing_multiple_and_simulated_faces(self):
-        for faces in ([], [(self.box,np.ones(128))]*2):
+        for faces in ([], [(self.box,np.ones(512))]*2):
             self.engine.detect_and_extract.return_value = faces
             result = self.quality().get_json()
             self.assertFalse(result['ready'])
@@ -105,19 +110,3 @@ class DashboardTests(unittest.TestCase):
         with patch.dict(sys.modules, {'picamera2':module}):
             Picamera2Backend().start()
         camera.set_controls.assert_called_once_with({'AeEnable':True, 'AwbEnable':True})
-
-    def test_live_announcements_use_fresh_faces_without_embeddings(self):
-        from src.recognition_engine import AnnotationOverlay, RecognizedFace
-        import time
-        overlay = AnnotationOverlay()
-        self.engine.overlay = overlay
-        known = RecognizedFace(self.box, np.ones(128), 'Alice', 1, 0, True, 1)
-        unknown = RecognizedFace(self.box, np.ones(128), 'Candidate', 0, 1, False, None)
-        overlay.update([known, unknown])
-        response = self.client.get('/api/recognition/live')
-        self.assertEqual(response.headers['Cache-Control'], 'no-store')
-        self.assertEqual(response.get_json()['faces'], [
-            dict(name='Alice', identity_id=1, recognized=True),
-            dict(name='Unknown', identity_id=None, recognized=False)])
-        overlay.timestamp = time.time()-2
-        self.assertEqual(self.client.get('/api/recognition/live').get_json()['faces'], [])

@@ -1,37 +1,57 @@
-"""
-Face Enrollment CLI Utility
-Root entry point for enrolling identities into the access control database.
-"""
-
-import os
+"""Add or remove people from the command line. The People page does the same with more checks."""
+import argparse
 import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
+from src.database import close_db_manager, get_db_manager
+from src.enroll import enroll_from_image_file, enroll_synthetic_people
 
-from src.enroll import enroll_synthetic_identities, enroll_from_image_file, enroll_identity
-from src.database import get_db_manager
-import argparse
+
+def delete(db, wanted):
+    """Delete by roll number, or by name when only one person has it."""
+    try:
+        person = db.people.by_roll(wanted)
+    except ValueError:
+        person = None
+    matches = [person] if person else db.people.named(wanted)
+    if not matches:
+        print(f"[ERROR] No one with the roll number or name '{wanted}'.")
+        return 1
+    if len(matches) > 1:
+        rolls = ', '.join(match['roll_number'] or 'no roll number' for match in matches)
+        print(f"[ERROR] {len(matches)} people are named '{wanted}'. Use a roll number: {rolls}")
+        return 1
+    try:
+        db.people.delete(matches[0]['id'])
+    except ValueError as exc:
+        print(f'[ERROR] {exc}')
+        return 1
+    print(f"[OK] Deleted {matches[0]['name']} and their face data. Access history and original photos are kept.")
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Add or remove people")
+    parser.add_argument("--name", help="Name of the person")
+    parser.add_argument("--roll", help="Roll number of the person")
+    parser.add_argument("--image", help="Photo with exactly one face")
+    parser.add_argument("--yes", action="store_true", help="Save even if the face looks like someone else")
+    parser.add_argument("--delete", metavar="ROLL_OR_NAME", help="Delete a person and all their stored face data")
+    parser.add_argument("--synthetic", type=int, default=0, metavar="N", help="Add N made-up people (test databases only)")
+    args = parser.parse_args(argv)
+    db = get_db_manager()
+    try:
+        if args.delete:
+            return delete(db, args.delete)
+        if args.synthetic > 0:
+            print(f"[OK] Added {enroll_synthetic_people(args.synthetic, db)} made-up people to {db.db_file}.")
+            return 0
+        if args.name and args.roll and args.image:
+            return 0 if enroll_from_image_file(args.image, args.name, args.roll, db, args.yes) else 1
+        parser.print_help()
+        return 2
+    finally:
+        close_db_manager()
+
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description="Real-Time Face Enrollment Utility")
-    parser.add_argument("--name", type=str, help="Name of the person to enroll")
-    parser.add_argument("--image", type=str, help="Path to image file for enrollment")
-    parser.add_argument("--synthetic", type=int, default=0, help="Enroll N synthetic identities for benchmarking (e.g. 50)")
-    args = parser.parse_args()
-
-    db = get_db_manager()
-
-    if args.synthetic > 0:
-        names = enroll_synthetic_identities(count=args.synthetic, db_manager=db)
-        print(f"\n[OK] Enrolled {len(names)} identities into {db.db_file}.")
-    elif args.name and args.image:
-        success = enroll_from_image_file(args.image, args.name, db_manager=db)
-        if success:
-            print(f"\n[OK] Identity '{args.name}' successfully enrolled!")
-        else:
-            print(f"\n[ERROR] Failed to enroll '{args.name}'.")
-    else:
-        print("\n=== Face Enrollment Utility ===")
-        print("Usage:")
-        print("  python enroll.py --synthetic 50       # Enroll 50 test identities for benchmarking")
-        print("  python enroll.py --name Alice --image photo.jpg  # Enroll single face photo\n")
+    sys.exit(main())

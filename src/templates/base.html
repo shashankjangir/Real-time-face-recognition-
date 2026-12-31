@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}{% endblock %} · Mess station</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='station.css') }}">
+<script defer src="{{ url_for('static', filename='station.js') }}"></script>
+{% block scripts %}{% endblock %}
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<div class="app">
+{% if user %}<header class="menu card"><a class="logo" href="{{ url_for('door.staff_page') }}"><i aria-hidden="true">M</i>Mess station</a>
+<nav aria-label="Main">{% for endpoint, label in [('door.staff_page', 'Staff'), ('history', 'History')] + ([('people.page', 'People'), ('mess.reports_page', 'Reports'), ('mess.page', 'Settings')] if user.role == 'admin' else []) %}<a href="{{ url_for(endpoint) }}"{% if request.endpoint == endpoint %} aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}</nav>
+<div class="row"><span class="pill" id="station-state" role="status">Connecting</span><button id="camera-switch" type="button" hidden>Turn camera off</button><a href="{{ url_for('accounts.own_page') }}">{{ user.username }}</a><button class="quiet" id="sign-out" type="button">Sign out</button></div></header>{% endif %}
+<main id="main"><p class="toast" id="toast" role="status"></p>{% block content %}{% endblock %}</main>
+</div>
+</body></html>

@@ -6,12 +6,7 @@ multi-threaded queues, CSV generation, and REST APIs.
 
 import unittest
 from unittest.mock import patch
-import os
-import sys
 import numpy as np
-
-# Ensure src in sys.path
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
 from src import config
 from src.database import DatabaseManager
@@ -21,6 +16,8 @@ from src.recognition_engine import (
 )
 from src.utils import ReportGenerator
 from src.app import app
+from src.database import get_db_manager
+from helpers import add_person, sign_in
 
 
 class TestDatabase(unittest.TestCase):
@@ -31,17 +28,17 @@ class TestDatabase(unittest.TestCase):
         self.db.close()
 
     def test_add_and_query_identity(self):
-        vec = normalize_vector(np.random.randn(128).astype(np.float64))
-        ident_id = self.db.add_identity("Test_Alice", vec.tobytes(), quality_score=0.92)
+        vec = normalize_vector(np.random.randn(512).astype(np.float64))
+        ident_id = add_person(self.db, "Test_Alice", vec, "2021cs101")
         self.assertIsNotNone(ident_id)
 
-        alice = self.db.get_identity_by_name("Test_Alice")
+        alice = self.db.people.by_roll("2021CS101")
         self.assertIsNotNone(alice)
         self.assertEqual(alice['name'], "Test_Alice")
-        self.assertAlmostEqual(alice['quality_score'], 0.92, places=2)
+        self.assertEqual(alice['faces'], 1)
 
     def test_access_logging_and_indexing(self):
-        self.db.add_identity("Test_Bob", np.ones(128).tobytes())
+        add_person(self.db, "Test_Bob", np.ones(512))
         for i in range(10):
             self.db.log_recognition(
                 identity_id=1,
@@ -73,12 +70,12 @@ class TestRecognitionMetrics(unittest.TestCase):
 
     def test_batch_matching_across_identities(self):
         rng = np.random.RandomState(42)
-        known_matrix = rng.randn(60, 128).astype(np.float32)
+        known_matrix = rng.randn(60, 512).astype(np.float32)
         for i in range(60):
             known_matrix[i] = normalize_vector(known_matrix[i])
 
         # Probe is identical to identity #15 with slight sensor noise
-        probe = normalize_vector(known_matrix[15] + rng.randn(128).astype(np.float32) * 0.05)
+        probe = normalize_vector(known_matrix[15] + rng.randn(512).astype(np.float32) * 0.02)
 
         distances = batch_cosine_distances(known_matrix, probe)
         self.assertEqual(len(distances), 60)
@@ -107,6 +104,7 @@ class TestFrameQueue(unittest.TestCase):
 class TestCSVReportAndREST(unittest.TestCase):
     def setUp(self):
         self.client = app.test_client()
+        sign_in(self.client, get_db_manager())
         for name, kwargs in [('ensure_model_available', {}), ('detect_and_extract', {'return_value': []})]:
             patcher = patch.object(RecognitionEngine, name, **kwargs)
             patcher.start()

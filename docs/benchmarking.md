@@ -3,7 +3,7 @@
 [Back to the project](../README.md)
 
 The evaluator does not generate random identities, noisy vectors, or cartoon
-frames. Both modes require the real `face_recognition` model and build an isolated
+frames. Both modes require the real face models and build an isolated
 gallery from actual enrollment images. Your working database and embedding cache
 are never changed. Missing data, a missing model, or unavailable hardware produces
 an error, not a compliance result.
@@ -87,7 +87,7 @@ The report separates capture FPS, unique encoded JPEG FPS, committed recognition
 frames per second, and face decisions per second. The latency target uses frames
 with detected faces; no face decisions means unavailable latency, not a pass.
 Live accuracy remains unavailable without frame labels. Use image evaluation for
-accuracy. Full-run decision timestamps are included in the Pi report; dashboard
+accuracy. Full-run decision timestamps are included in the Pi report; Settings page
 latency statistics use the latest 10,000 committed frames and rates since startup.
 
 Targets are 50+ loaded real identities, p95 delivery-to-decision below 300 ms,
@@ -114,6 +114,6 @@ Tests use controlled doubles to verify evaluation accounting, independent splits
 strict model selection, unique-frame counting, and honest failure statuses. They
 are software regression tests, not empirical face-recognition measurements.
 
-The dashboard reports measured runtime rates and latency, with unmeasured accuracy
+The Settings page reports measured runtime rates and latency, with unmeasured accuracy
 and empty latency samples shown as unavailable. Software tests use controlled
 fixtures; they do not establish Pi performance or recognition accuracy.

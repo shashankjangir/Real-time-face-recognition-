@@ -15,7 +15,7 @@ import cv2
 import numpy as np
 
 from . import config
-from . import recognition_engine as recognition
+from . import face_model
 from .camera import CameraManager
 from .runtime import RecognitionRuntime
 from .database import DatabaseManager
@@ -31,8 +31,8 @@ def device_model():
 
 
 def require_real_model():
-    if not recognition.HAS_FACE_RECOGNITION:
-        raise RuntimeError("Install requirements-face-recognition.txt; evaluation never uses synthetic embeddings or the OpenCV fallback.")
+    if face_model.problem():
+        raise RuntimeError(face_model.problem())
 
 
 def load_manifest(path):
@@ -76,11 +76,12 @@ def read_image(row):
 
 def build_gallery(records, db):
     engine = RecognitionEngine(db)
-    for row in records:
+    for number, row in enumerate(records):
         if row["split"] == "enroll":
             embedding, quality = validate_enrollment_frame(read_image(row), engine)
             # Write only to this evaluation's temporary database, never to the live cache.
-            db.add_identity(row["name"], embedding.astype(np.float64).tobytes(), quality_score=quality)
+            person_id = db.people.add(row["name"], f"EVAL-{number}")
+            db.people.add_face(person_id, embedding, quality, source="evaluation")
     engine.reload_identities()
     return engine
 
@@ -90,7 +91,7 @@ def predict_frame(engine, frame, threshold):
     if len(detections) != 1:
         raise ValueError("Evaluation requires exactly one face per capture.")
     _, embedding = detections[0]
-    if embedding.shape != (128,) or not np.isfinite(embedding).all() or np.linalg.norm(embedding) < 1e-10:
+    if embedding.shape != (config.EMBEDDING_SIZE,) or not np.isfinite(embedding).all() or np.linalg.norm(embedding) < 1e-10:
         raise ValueError("Invalid embedding from model.")
     matched, name, _, distance, _ = engine.match_embedding(embedding, threshold=threshold)
     return name if matched else UNKNOWN, distance
@@ -205,13 +206,13 @@ def run_full_benchmark(manifest, mode="images", threshold=None, seconds=600):
             db.close()
     report["environment"] = {"device_model": device_model(), "platform": platform.platform(),
                              "python": platform.python_version(), "opencv": cv2.__version__,
-                             "numpy": np.__version__, "model": "face_recognition/dlib", "threshold": threshold,
+                             "numpy": np.__version__, "model": config.FACE_MODEL, "threshold": threshold,
                              "camera_resolution": [config.CAMERA_WIDTH, config.CAMERA_HEIGHT], "frame_skip": config.FRAME_SKIP}
     report["manifest_sha256"] = hashlib.sha256(Path(manifest).read_bytes()).hexdigest()
     report["generated_at_utc"] = datetime.now(timezone.utc).isoformat()
     report["schema_version"] = 2
     report["environment"]["model_package_versions"] = {}
-    for package in ("face-recognition", "dlib"):
+    for package in ("onnxruntime",):
         try:
             report["environment"]["model_package_versions"][package] = version(package)
         except PackageNotFoundError:

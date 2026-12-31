@@ -18,6 +18,10 @@ except (ImportError, ValueError):
 logger = logging.getLogger(__name__)
 
 
+class CameraUnavailable(RuntimeError):
+    """The camera is lost for now; CameraManager keeps trying to reopen it."""
+
+
 class CameraBackend:
     """Base interface for camera hardware backends."""
     def start(self): pass
@@ -187,6 +191,7 @@ class CameraManager:
         self.latest_frame: Optional[np.ndarray] = None
         self.frame_lock = threading.Lock()
         self.running = False
+        self.stop_event = threading.Event()
         self.thread: Optional[threading.Thread] = None
 
         self.frame_count = 0
@@ -216,6 +221,7 @@ class CameraManager:
         if self.running:
             return
         self.running = True
+        self.stop_event.clear()
         self.thread = threading.Thread(target=self._capture_loop, name="CameraAcquisitionThread", daemon=True)
         self.thread.start()
         logger.info("Threaded frame acquisition started.")
@@ -231,11 +237,13 @@ class CameraManager:
                 with self.frame_lock:
                     self.last_error = str(exc)
                     self.latest_frame = None
-                self.running = False
                 logger.error("Camera capture failed: %s", exc)
-                break
+                self._reopen()
+                last_t = time.time()
+                continue
             if success and frame is not None:
                 with self.frame_lock:
+                    self.last_error = None
                     self.delivered_at = time.monotonic()
                     self.latest_frame = frame
                     self.frame_count += 1
@@ -252,17 +260,33 @@ class CameraManager:
             else:
                 time.sleep(0.01)
 
+    def _reopen(self):
+        """Reopen the same camera, waiting longer after each failure, until it works or we stop."""
+        delay = config.CAMERA_RETRY_SECONDS
+        while self.running:
+            self.backend.stop()
+            if self.stop_event.wait(delay):
+                return
+            try:
+                self.backend.start()
+                logger.info("Camera reopened.")
+                return
+            except Exception as exc:
+                with self.frame_lock:
+                    self.last_error = str(exc)
+                delay = min(delay * 2, config.CAMERA_RETRY_MAX_SECONDS)
+
     def get_frame(self) -> Optional[np.ndarray]:
         """Thread-safe instant read of latest captured frame (<0.1 ms latency)."""
         with self.frame_lock:
             if self.last_error:
-                raise RuntimeError(self.last_error)
+                raise CameraUnavailable(self.last_error)
             return self.latest_frame.copy() if self.latest_frame is not None else None
 
     def get_snapshot(self, timestamped=False):
         with self.frame_lock:
             if self.last_error:
-                raise RuntimeError(self.last_error)
+                raise CameraUnavailable(self.last_error)
             snapshot = (self.latest_frame.copy() if self.latest_frame is not None else None, self.frame_count)
             return (*snapshot, self.delivered_at) if timestamped else snapshot
 
@@ -271,7 +295,8 @@ class CameraManager:
 
     def stop(self):
         self.running = False
+        self.stop_event.set()
         if self.thread:
-            self.thread.join(timeout=1.0)
+            self.thread.join(timeout=5.0)
         self.backend.stop()
         logger.info("Camera acquisition stopped.")

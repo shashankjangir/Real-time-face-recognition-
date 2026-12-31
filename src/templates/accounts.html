@@ -1,0 +1,7 @@
+{% extends "base.html" %}{% block title %}Accounts{% endblock %}
+{% block scripts %}<script defer src="{{ url_for('static', filename='accounts.js') }}"></script>{% endblock %}
+{% block content %}
+<div class="columns pair"><section class="card stack"><h1>Accounts</h1><ul class="list" id="account-rows"><li class="muted">Loading…</li></ul></section>
+<section class="card stack"><h2>Add an account</h2><form id="add-account-form"><label>Username<input id="username" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="32" required></label><label>Role<select id="role"><option value="staff">Staff</option><option value="admin">Admin</option></select></label><label>First password, at least {{ minimum }} characters<input id="password" type="password" minlength="{{ minimum }}" autocomplete="new-password" required></label><p class="small muted">Ask them to change it under their name after signing in.</p><p class="status" id="form-status" role="alert"></p><div class="row"><button class="main" type="submit">Add account</button></div></form></section></div>
+<dialog id="reset-dialog" aria-labelledby="reset-title"><form id="reset-form"><h2 id="reset-title">New password</h2><label>At least {{ minimum }} characters<input id="reset-password" type="password" minlength="{{ minimum }}" autocomplete="new-password" required></label><p class="status" id="reset-status" role="alert"></p><div class="row"><button class="main" type="submit">Save</button><button data-close type="button">Cancel</button></div></form></dialog>
+{% endblock %}

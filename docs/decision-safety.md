@@ -1,42 +1,51 @@
 # Decision and failure behavior
 
-Recognition requires the installed pretrained `face_recognition`/dlib model.
+Recognition requires the pretrained SCRFD and ArcFace models. Their files are checked when loaded.
 After installation, inference and enrollment work offline. Enrollment stores a
-128D embedding; it does not retrain the neural network. Empty scenes return no
+512-number embedding; it does not retrain the neural network. Empty scenes return no
 detections, no access action and no fabricated authentication record.
 
 Missing models, detection/extraction failures and camera read failures are explicit
-errors. `/health` returns HTTP 503 when the pipeline is unavailable. A runtime
-failure stops submissions and requires resolving the fault and restarting the
-service. Simulation is opt-in and cannot authorize access or web enrollment.
+errors. `/health` returns HTTP 503 when the pipeline is unavailable.
 
-All workers share a DecisionCoordinator. A single matched face with an enrolled
-identity is allowed; unknown identities and multiple faces are denied. The match
-score is not a probability and is never a second logging threshold. The overlay,
-policy and access audit use the same decision. Each processed rejected face is
-logged, including near-threshold mismatches. Empty frames are not access attempts.
+A lost camera is temporary. The video ends, the outage is logged once as
+`camera_unavailable`, and the same camera is reopened after 0.5 seconds, then after
+longer waits of up to 10 seconds. Nobody can be allowed meanwhile, because no frames
+arrive. Recognition resumes with the first new frame. Every other runtime failure
+stops submissions and requires resolving the fault and restarting the service. Simulation is opt-in and cannot authorize access or web enrollment.
 
-Each event has a unique session/frame/face key. Reprocessing that event reuses its
-record and never repeats its action. Cooldown is shared across workers and limits
-actuation, not visibility of rejected decisions. Recognition runs without a browser;
-opening extra streams does not create extra inference submissions.
+The match limit is a cosine distance of 0.55, and the next closest person must be 0.10 further
+away. These are cautious starting values, not measured on real students. Every stored face
+records its model, and faces of another model never take part in matching.
 
-## Connecting the existing actuator
+All recognition threads share one DecisionCoordinator. It turns frames into arrivals and
+applies the [mess rules](mess.md) to the nearest face. One arrival gives one decision, one
+record and at most one door action, however many frames it lasts. PIN and staff approval use
+the same rules and also work without a camera. A simulated camera never admits anyone.
 
-Before `initialize_pipeline()`, set `src.app.app.config['ACCESS_ACTION']` to a
-callable accepting one RecognizedFace. It must return only when its bounded action
-completes; raise an exception or return False on failure. It should implement its
-own hardware timeout and safe release. The callback is serialized across workers.
-Wire this to the existing indicator/relay driver using its actual pins and polarity.
-No GPIO wiring is guessed by this software change.
+The database itself refuses a second counted meal for the same person, day and meal. Unknown
+people are recorded once per arrival, after 3 seconds. Empty frames are not access attempts.
+Recognition runs without a browser; opening extra streams does not create extra work.
 
-An allow decision is a policy result, not proof that a door opened. Outcomes are:
-`not_configured`, `not_requested`, `pending`, `succeeded`, `failed`, or
-`cooldown_suppressed`. The system writes intent before invoking the callback and
-then stores its outcome. If the first audit write fails, no action runs. A `pending`
-record after interruption has an uncertain physical outcome and is not retried
-for the same event. SQLite and external hardware cannot share an atomic transaction.
-A callback's success is not a physical door sensor confirmation.
+A single wrong match can still count a meal for the wrong person. How often that happens has
+not been measured.
+
+## Connecting a door
+
+Before the station starts, set `src.app.app.config['ACCESS_ACTION']` to a function accepting
+one `Arrival` (`person_id`, which is None for a guest or snack visitor, `name`, `method`). It must return only when its bounded action
+completes, and raise an exception or return False on failure. It should have its own hardware
+timeout and safe release. Calls never overlap. Use the driver's actual pins and polarity.
+No GPIO wiring is guessed by this software.
+
+The meal and the access record are saved before the door moves. If saving fails, the door stays
+closed. An allow decision is a policy result, not proof that a door opened. Outcomes are:
+`not_configured` (simulated door), `not_requested`, `pending`, `succeeded` or `failed`. A
+`pending` record after a power cut has an uncertain physical outcome and is not retried. If the
+door fails after a meal was counted, the person can try again and is let in as a repeat visit.
+
+**Before a real lock:** add protection against printed photos and phone screens, a safe release
+and a manual exit. None of these exist yet.
 
 ## Database integrity
 
@@ -55,6 +64,6 @@ Run `PRAGMA foreign_key_check` on a backup during deployment review.
 3. Only after functionality is stable, collect independent labelled captures and
    run the real-image and Pi benchmarks in `benchmarking.md`.
 
-Unit fixtures are not accuracy or performance evidence. The dashboard reports
+Unit fixtures are not accuracy or performance evidence. The Settings page reports
 accuracy as unmeasured until there is an independent evaluation. Current changes
 do not certify 50+ identities, >95% accuracy, <300 ms latency or 15-20 inference FPS.

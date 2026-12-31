@@ -11,6 +11,13 @@ build/
 dist/
 *.egg-info/
 
+# Standalone Python for running from a USB drive (see portable/README.md)
+/portable/python/
+
+# Downloaded face models (see models/README.md)
+/models/*
+!/models/README.md
+
 # Credentials and local configuration
 .env
 .env.*
@@ -51,3 +58,8 @@ Thumbs.db
 # Private hardware deployment records
 /hardware/*.local.*
 /hardware/local/
+
+# Local AI agent skills and lockfile
+.agents/
+skills-lock.json
+

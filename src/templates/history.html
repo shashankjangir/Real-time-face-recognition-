@@ -1,0 +1,9 @@
+{% extends "base.html" %}{% block title %}History{% endblock %}
+{% block scripts %}<script defer src="{{ url_for('static', filename='history.js') }}"></script>{% endblock %}
+{% block content %}
+<section class="card stack"><div class="row between"><h1>History</h1>{% if user.role == 'admin' %}<a class="button" id="export" href="/api/csv?hours=24">Download CSV</a>{% endif %}</div>
+<div class="fields"><label>Search<input id="q" type="search" placeholder="Name or roll number" autocomplete="off"></label><label>Result<select id="decision"><option value="">Everything</option><option value="allow">Allowed</option><option value="deny">Denied</option></select></label><label>Period<select id="hours"><option value="1">Last hour</option><option value="24" selected>Last 24 hours</option><option value="168">Last 7 days</option><option value="720">Last 30 days</option></select></label></div>
+<p class="small muted" id="summary" role="status">Loading…</p>
+<table class="cards"><thead><tr><th scope="col">Time</th><th scope="col">Person</th><th scope="col">Result</th><th scope="col">Why</th><th scope="col">Door</th></tr></thead><tbody id="rows"></tbody></table>
+<div class="row"><button id="more" type="button" hidden>Load more</button></div></section>
+{% endblock %}

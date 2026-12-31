@@ -2,29 +2,21 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs"), vm = require("node:vm");
 const context = {};
 vm.createContext(context);
-vm.runInContext(fs.readFileSync("src/static/speech.js", "utf8") + "\nthis.VoiceAnnouncements = VoiceAnnouncements;", context);
-let now = 0, spoken = [], cancelled = 0, status = "";
-const host = {speechSynthesis: {getVoices: () => [{localService:true,lang:"en-IN"}],
-  speak: u => spoken.push(u.text), cancel: () => cancelled++},
-  SpeechSynthesisUtterance: class {constructor(text) {this.text=text;}}};
-const voice = new context.VoiceAnnouncements(host, s => status=s, () => now);
-const faces = [{recognized:true,identity_id:1,name:"Alice"},{recognized:false,identity_id:null,name:"Unknown"}];
-voice.recognitions(faces); assert.equal(spoken.length,0);
-voice.toggle(); voice.recognitions(faces);
-assert.equal(spoken.at(-1),"Alice, recognised. Unknown.");
-voice.recognitions(faces); assert.equal(spoken.length,2);
-now=10000; voice.recognitions(faces); assert.equal(spoken.length,3);
-voice.enrolled("Bob"); assert.equal(spoken.at(-1),"Bob, enrolled.");
-voice.recognitions([{recognized:true,identity_id:2,name:"Bob"}]); assert.equal(spoken.length,4);
-now=15000; voice.recognitions([]); assert.equal(spoken.length,4);
-host.speechSynthesis.speaking=true;
-voice.recognitions([{recognized:true,identity_id:2,name:"Bob"}]); assert.equal(spoken.length,4);
-host.speechSynthesis.speaking=false;
-voice.recognitions([{recognized:true,identity_id:2,name:"Bob"}]); assert.equal(spoken.at(-1),"Bob, recognised.");
-voice.toggle(); assert.equal(voice.enabled,false); assert.ok(cancelled>0);
-voice.enrolled("Silent"); assert.equal(spoken.length,5);
-host.speechSynthesis.getVoices=()=>[{localService:false,lang:"en"}]; voice.toggle();
-assert.match(status,/No local voice/); assert.equal(spoken.length,5);
-const unsupported = new context.VoiceAnnouncements({}, s=>status=s);
-unsupported.toggle(); assert.equal(unsupported.enabled,false);
-console.log("Speech tests passed: recognition, unknown, enrollment, cooldown, mute, queue bounds, local voice and unsupported browser.");
+vm.runInContext(fs.readFileSync("src/static/speech.js", "utf8") + "\nthis.Voice = Voice;", context);
+let voices = [{localService: false, lang: "en", name: "online"}, {localService: true, lang: "hi"}, {localService: true, lang: "en-IN"}];
+const spoken = [], order = [];
+const host = {
+  speechSynthesis: {getVoices: () => voices, speak: item => { order.push("speak"); spoken.push(item); }, cancel: () => order.push("cancel")},
+  SpeechSynthesisUtterance: class { constructor(text) { this.text = text; } }
+};
+const voice = new context.Voice(host);
+assert.equal(voice.say("Asha. Lunch counted"), false); assert.equal(spoken.length, 0);
+assert.equal(voice.turnOn(), true);
+assert.equal(voice.say("Asha. Lunch counted"), true);
+assert.equal(spoken[0].text, "Asha. Lunch counted"); assert.equal(spoken[0].lang, "en-IN");
+assert.deepEqual(order, ["cancel", "speak"]);
+voices = [{localService: true, lang: "hi"}]; voice.say("Bala"); assert.equal(spoken[1].lang, "hi");
+voices = [{localService: false, lang: "en"}]; assert.equal(voice.say("Private name"), false); assert.equal(spoken.length, 2);
+voices = [{localService: true, lang: "en"}]; host.speechSynthesis.speak = () => { throw new Error("audio"); }; assert.equal(voice.say("Asha"), false);
+const silent = new context.Voice({}); assert.equal(silent.turnOn(), false); assert.equal(silent.say("Asha"), false);
+console.log("Speech tests passed: starts silent, local voices only, newest result first, unsupported and failing browsers.");

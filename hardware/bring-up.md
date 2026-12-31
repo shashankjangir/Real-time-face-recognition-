@@ -19,8 +19,8 @@ of [the deployment record](deployment.example.md).
 
 ## 2. Functional integration
 
-- [ ] Install the real face-recognition model; use `CAMERA_BACKEND=picamera2`.
-- [ ] Configure the administrator token outside Git.
+- [ ] Download the face models with `scripts/get_models.py`; use `CAMERA_BACKEND=picamera2`.
+- [ ] Create the first admin with `accounts.py`, and set up HTTPS if other devices connect.
 - [ ] Run `python scripts/run_tests.py`; these tests do not validate physical GPIO.
 - [ ] Start the app; confirm `/health` is healthy and the correct camera is used.
 - [ ] Confirm recognition operates without an open browser stream.
@@ -28,9 +28,10 @@ of [the deployment record](deployment.example.md).
 - [ ] Verify enrollment rejects missing/multiple faces, poor quality and invalid credentials.
 - [ ] Verify enrolled and unknown faces produce consistent overlay and audit decisions.
 - [ ] Connect and test the actual actuator callback with a harmless load first.
-- [ ] Confirm shared cooldown, denied decisions and actual action outcomes in CSV/logs.
+- [ ] Confirm one door action per arrival, denied decisions and actual action outcomes in CSV/logs.
 - [ ] Confirm multiple stream viewers do not cause duplicate actions.
-- [ ] Confirm model/camera failure is reported and cannot silently enable simulation.
+- [ ] Unplug the camera: confirm it is reported, nobody is admitted, and it recovers by itself.
+- [ ] Confirm model/camera failure cannot silently enable simulation.
 - [ ] Verify driver failure, process shutdown, restart and power-loss behavior.
 - [ ] If a real door is involved, verify independent release and the installed
       spoof-resistance mechanism; recognition tests alone do not validate either.

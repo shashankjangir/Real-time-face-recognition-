@@ -1,121 +1,115 @@
-# Enrollment and administrator authentication
+# People, faces and PINs
 
 [Back to the project](../README.md)
 
-## Configure the administrator token
+Admins manage people on the **People** page. See [logins](accounts.md) to create an admin.
 
-Generate a strong token locally:
+## Add people
 
-```bash
-python -c "import secrets; print(secrets.token_urlsafe(32))"
-```
+- **One person:** press **Add person**, then enter a roll number and name.
+- **A list:** press **Import list** and choose an Excel (.xlsx) or CSV file. The first row
+  needs the headings `Roll number` and `Name`; `Entry number` also works. The preview shows
+  new people, changed names and errors. Nothing is saved until you press **Import**, and
+  then the whole list is saved or none of it.
 
-Set it in the same shell that launches the server. Replace the placeholder with
-your generated value; never commit the token.
+Roll numbers are unique and saved in capitals without spaces. Names can repeat.
 
-```powershell
-$env:ADMIN_ENROLLMENT_TOKEN = "<your-generated-token>"
-python app.py
-```
+## Capture faces
 
-On Linux:
+Open a person and press **Capture face**. Save at least 3 and at most 5, for example with
+and without glasses. Exactly one face may be visible, and quality must reach 0.70. **Upload
+photo** is a backup and applies the same checks. The first saved face is also kept as a
+small photo for staff to compare.
 
-```bash
-export ADMIN_ENROLLMENT_TOKEN='<your-generated-token>'
-python app.py
-```
+While you capture, face check-ins are paused and the door shows "Someone is being enrolled",
+so nobody is counted for a meal by accident. PINs still work. Afterwards the person must step
+away for 3 seconds before the camera checks them in.
 
-An unset or empty token disables HTTP enrollment. `.env.example` documents the
-variables; copying it to `.env` does not load them automatically.
+The station asks before saving a face that looks like someone else, or that differs from
+the person's earlier faces. If two people keep near-identical faces, neither may be
+recognised. **Save anyway** stores exactly the capture you were asked about.
 
-## Dashboard and API
+Recognition compares a person's closest face with the closest face of anyone else, so one
+person's captures never compete with each other.
 
-Enter the token in the dashboard password field, then select **Enroll Identity**.
-Keep exactly one face visible with even lighting and clear focus. The dashboard
-clears the token field after a response and does not persist it in browser storage.
+## PINs
 
-API clients send `POST /api/enroll`, a JSON body such as `{"name":"Jane Doe"}`,
-and `Authorization: Bearer <token>`. A successful response includes the identity
-ID and measured `quality_score`.
+The person types a 4-digit PIN on the People page. Very easy PINs are refused, and five wrong
+tries lock it for 5 minutes. PINs are stored only in protected form.
 
-| HTTP status | Meaning |
-| --- | --- |
-| 200 | Identity saved and recognition gallery reloaded. |
-| 400 | Invalid JSON object or name. |
-| 401 | Missing or incorrect administrator token. |
-| 422 | Missing frame, zero/multiple faces, invalid embedding, or poor quality. |
-| 503 | Administrator token unconfigured, synthetic camera, or model unavailable. |
+## Close or delete
 
-Quality combines crop sharpness, brightness, and face size. Scores below
-`ENROLLMENT_MIN_QUALITY` (currently `0.70`) are rejected. This is a heuristic
-image-quality score, not an identity probability or liveness measurement.
+| | Close account | Delete person |
+| --- | --- | --- |
+| Faces, photo and PIN | Removed | Removed |
+| Name and roll number | Kept | Removed |
+| Access history | Kept | Kept with the name, without the roll number |
 
-Real enrollment requires `face_recognition`; its missing-model error is expected
-on installations using only the core requirements. Synthetic cameras and
-random-projection embeddings are not accepted for HTTP enrollment.
+Deleted face data is overwritten in the database, its temporary files and the old
+`encodings.pkl`. If the database is busy, the log warns that the last traces leave the
+`-wal` file later. **Backups are not changed**, including the one made during an update.
 
-Use HTTPS for network deployment because bearer tokens grant enrollment access.
-Rotate the token by changing the environment value and restarting the service.
-
-## Local image enrollment
+## Command line
 
 ```bash
-python enroll.py --name "Jane Doe" --image /path/to/portrait.jpg
+python enroll.py --roll 2021CS101 --name "Jane Doe" --image portrait.jpg
+python enroll.py --delete 2021CS101
 ```
 
-The same single-face and quality checks apply. Local CLI access is protected by
-the operating system account rather than the HTTP token. Re-enrolling an
-existing name replaces its current embedding and records enrollment history.
-Restart an already-running service after CLI enrollment so its gallery reloads.
+Restart a running station after adding a face this way. `--delete` also accepts a name if
+only one person has it. `python enroll.py --synthetic 50` adds made-up people; use it only
+with a test database.
 
-`python enroll.py --synthetic 50` generates test vectors in the working database;
-use it only with disposable development data. It does not enroll real people.
+## Updating from an older version
 
+On its first start the station copies the old database to `data/backups/`, then converts it.
+If anything fails, the old database stays as it was. People keep their history and face, but
+have no roll number yet: on the People page choose **No roll number** and fill them in.
+The backup contains face data. Delete it once everything looks right.
+
+**From the dlib engine to SCRFD and ArcFace:** old faces cannot be used by the new model. On the
+first start the station rebuilds one face per person from their enrolled photo. Anyone without
+a usable photo appears under **No face yet** and must be captured again. Capture two or three
+fresh faces for everyone, because one converted photo is weaker than several captures.
 
 ## Diagnose a low quality score
 
-The dashboard's **Check face quality** control requires the administrator token
-but does not enroll or save a face. It examines one current frame and reports
-sharpness (40% weight), brightness (30%) and face size (30%), using the same
+While you capture, the People page checks the current camera picture every 1.5 seconds
+and shows its quality and one tip. It does not save anything. The score combines sharpness (40% weight), brightness (30%) and face size (30%), using the same
 heuristic as enrollment. The threshold remains 0.70. The score is not recognition
 accuracy and is not a calibrated probability.
 
 For example, a well-lit face at least 100 pixels across scores only 0.60 if its
 sharpness component is zero. Adding more light will not necessarily fix blur,
 and direct phone flash can reduce the brightness component through overexposure.
-Use the component readings to distinguish blur, lighting and a small face crop.
+Follow the tip to tell blur, lighting and a small face apart.
 A quality check describes one frame; enrollment validates a fresh frame again.
 
 Camera Module 3 now explicitly uses continuous autofocus when the camera exposes
-`AfMode`. The dashboard reports whether this mode was enabled, not whether the
+`AfMode`. Settings, under Station health, shows whether this mode was enabled, not whether the
 lens has actually achieved focus. Keep your face near the centre, hold still,
 use steady diffuse light, clean the lens and avoid being too close. If sharpness
 stays low, compare a native `rpicam-hello` preview on the Pi with the web preview
 before changing thresholds. Continuous autofocus is documented in the
 [official Picamera2 manual](https://datasheets.raspberrypi.com/camera/picamera2-manual.pdf).
 
-Quality-check requests use `POST /api/enrollment/quality` with the same Bearer
-administrator authentication as enrollment. Missing/multiple faces are reported
+Quality checks use `POST /api/enrollment/quality`. Missing/multiple faces are reported
 without a readiness score; camera/model failures remain explicit errors.
 
 
 ### Unknown faces and identity assignment
 
-The matcher now uses a conservative starting cosine-distance ceiling of 0.08
-and requires a 0.02 gap from the next closest identity. Near-ties, duplicate
-embeddings, invalid vectors, and candidates outside the ceiling are rejected as
-Unknown with no identity ID. These settings are not calibrated accuracy claims;
-validate them with separate captures of enrolled and unenrolled people on the Pi.
-The former 0.48 cosine ceiling was overly permissive. Dlib's raw Euclidean
-thresholds cannot be copied to this normalized cosine pipeline.
-Existing enrollments remain compatible. If a name was enrolled with the wrong
-person, re-enroll that name with the correct person; software cannot infer who
+A face matches when its cosine distance is at most 0.55 and the next closest person is at least
+0.10 further away. Near-ties, damaged data and anything further away count as Unknown. These
+are cautious starting values, not accuracy claims: check them with separate pictures of
+enrolled and unenrolled people. Limits of other models, such as dlib's, cannot be reused.
+If a person was enrolled with the wrong face, remove their faces and capture again; software cannot infer who
 an incorrectly labelled stored face really belongs to. Historical logs are not
 rewritten by this fix.
 
 An ALLOW decision followed by `not_configured` means the application's
 `ACCESS_ACTION` callback is absent. It is not confirmation of a physical unlock.
-The dashboard now displays this as "No hardware action configured" while audit
+The screens show "Simulated door" while audit
 codes remain unchanged.
 
 Move the floating camera using its top header (mouse or touch). With that header
@@ -125,27 +119,13 @@ is kept during scrolling within the page and clamped when resizing the window.
 
 ### Field testing: glasses, lighting, and lookalikes
 
-For one visible person, access is evaluated immediately on each fresh recognition
-result. There is no three-match confirmation requirement or timed access cooldown.
-A configured hardware action may run on every new matched frame; duplicate and
-out-of-order frame protection still prevents replaying the same event.
+Access is decided on the first recognised frame of each arrival, for the nearest person only.
+There is no confirmation count. See [the mess station](mess.md) for queues and repeat visits.
 
-For multiple visible people, the system only displays individual recognition:
-enrolled matches are green with their names, and unknown faces are red. There is
-no group access decision, confirmation count, cooldown calculation, hardware action,
-or access-log entry for these display-only frames. Recognition still runs to
-identify each face. Spoken recognition announcements remain available. Enrollment
-still requires exactly one face. A return to one face resumes immediate access evaluation.
-
-Glasses: the current database stores one active embedding per person. Capturing
-the same name again replaces that active embedding; it does not currently add a
-second glasses/no-glasses template. For immediate testing, enroll with the glasses
-normally worn, in ordinary diffuse illumination, avoiding reflections over the
-eyes. Retain separate labelled evaluation captures with and without glasses.
-A future multi-sample enrollment change must explicitly support several validated
-templates per identity, compare distinct identities (not individual templates)
-for the runner-up margin, and test whether the extra templates increase false
-acceptances. Do not loosen the threshold just to fix glasses failures.
+Glasses: capture the person with and without them, in ordinary diffuse light and
+without reflections over the eyes. More faces per person can also increase wrong
+matches; this has not been measured yet. Do not loosen the threshold just to fix
+glasses failures.
 
 Lighting: supported Picamera2 auto exposure and auto white balance controls are
 explicitly enabled. Use the quality check's brightness and sharpness values in

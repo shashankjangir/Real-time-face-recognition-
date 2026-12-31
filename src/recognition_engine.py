@@ -1,6 +1,6 @@
 """
 Recognition Engine Module for Real-Time Facial Recognition & Access System
-Deep metric learning (128D embeddings), vectorized cosine-distance matching,
+SCRFD and ArcFace face data (512 numbers per face), vectorized cosine-distance matching,
 producer-consumer worker threads, and real-time video annotation overlay.
 """
 
@@ -13,27 +13,15 @@ from queue import Queue, Empty
 import numpy as np
 import cv2
 
-try:
-    from . import config
-    from .database import get_db_manager, DatabaseManager
-except (ImportError, ValueError):
-    import config
-    from database import get_db_manager, DatabaseManager
+from . import config, face_model
+from .database import get_db_manager, DatabaseManager
 
 logger = logging.getLogger(__name__)
-
-# Check for dlib / face_recognition availability
-try:
-    import face_recognition
-    HAS_FACE_RECOGNITION = True
-except ImportError:
-    HAS_FACE_RECOGNITION = False
-    face_recognition = None
 
 
 @dataclass
 class FaceBox:
-    """Bounding box: (top, right, bottom, left) matching face_recognition convention."""
+    """Bounding box: (top, right, bottom, left) in whole pixels."""
     top: int
     right: int
     bottom: int
@@ -49,7 +37,7 @@ class FaceBox:
 class RecognizedFace:
     """Detection and matching result for a single face."""
     box: FaceBox
-    encoding: np.ndarray  # 128D unit vector
+    encoding: np.ndarray  # 512 numbers, length 1
     name: str
     confidence: float
     match_distance: float
@@ -75,7 +63,7 @@ def normalize_vector(v: np.ndarray) -> np.ndarray:
 
 def compute_cosine_distance(vec1: np.ndarray, vec2: np.ndarray) -> float:
     """
-    Cosine distance between two 128D embeddings: 1.0 - (u . v) / (||u|| * ||v||).
+    Cosine distance between two embeddings: 1.0 - (u . v) / (||u|| * ||v||).
     Range: 0.0 (identical) to 2.0 (opposite).
     """
     u = normalize_vector(vec1)
@@ -138,29 +126,22 @@ class AnnotationOverlay:
             return list(self.faces)
 
     def render(self, frame: np.ndarray) -> np.ndarray:
-        """Draw bounding boxes, recognized names, and telemetry HUD onto frame."""
+        """Draw bounding boxes, and names onto the frame."""
         vis = frame.copy()
         faces = self.get_active_faces()
 
         for face in faces:
-            display_only = face.reason == 'multiple_faces_display_only'
-            known = face.is_match and face.identity_id is not None
-            green = known if display_only else face.decision == "allow"
-            color = config.COLOR_KNOWN_FACE if green else config.COLOR_UNKNOWN_FACE
+            decided = face.decision in ('allow', 'deny')
+            green = face.decision == 'allow'
+            color = config.COLOR_KNOWN_FACE if green else config.COLOR_UNKNOWN_FACE if decided else config.COLOR_OTHER_FACE
             b = face.box
 
             # Draw outer rectangle
             cv2.rectangle(vis, (b.left, b.top), (b.right, b.bottom), color, config.COLOR_BOX_THICKNESS)
 
-            # Draw sleek label background
-            action_label = {'not_configured': 'no hardware action configured',
-                            'not_requested': 'no action requested',
-                            'succeeded': 'action completed',
-                            'failed': 'action failed',
-                            'cooldown_suppressed': 'action cooldown'}.get(face.action_outcome, face.action_outcome)
-            if face.reason == 'multiple_faces':
-                action_label = "multiple faces"
-            label = (f"{face.name}: RECOGNISED" if known else "Unknown") if display_only else f"{face.name}: {face.decision.upper()} / {action_label}"
+            if not decided:
+                continue  # Only the nearest person is checked.
+            label = f"{face.name}: {'ALLOWED' if green else 'DENIED'}"
             font = cv2.FONT_HERSHEY_SIMPLEX
             scale = config.TEXT_FONT_SCALE
             thickness = config.TEXT_THICKNESS
@@ -170,9 +151,6 @@ class AnnotationOverlay:
             cv2.rectangle(vis, (b.left, label_top), (b.left + tw + 12, label_top + th + 8), color, -1)
             cv2.putText(vis, label, (b.left + 6, label_top + th + 4), font, scale, (255, 255, 255), thickness, cv2.LINE_AA)
 
-        # Draw Telemetry HUD
-        hud_text = f"FPS: {self.fps:.1f}  |  Edge Inference: {self.latency_ms:.1f}ms"
-        cv2.putText(vis, hud_text, (18, vis.shape[0] - 18), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 255, 255), 1, cv2.LINE_AA)
         return vis
 
 
@@ -183,7 +161,7 @@ class AnnotationOverlay:
 class RecognitionEngine:
     """
     Optimized facial recognition engine supporting:
-    - Pretrained dlib 128D face embeddings
+    - Pretrained SCRFD detection and ArcFace embeddings
     - Vectorized cosine-distance matrix matching
     - Accuracy and latency require real evaluation
     """
@@ -194,81 +172,61 @@ class RecognitionEngine:
         self.threshold = config.RECOGNITION_THRESHOLD
         self.decision_coordinator = None
 
-        self.known_encodings: List[np.ndarray] = []
+        # One entry per person. A person's faces sit together in the matrix, from their start row.
         self.known_names: List[str] = []
         self.known_ids: List[int] = []
-        self.known_matrix: np.ndarray = np.empty((0, 128), dtype=np.float32)
+        self.known_starts: List[int] = []
+        self.known_matrix: np.ndarray = np.empty((0, config.EMBEDDING_SIZE), dtype=np.float32)
 
         self.lock = threading.Lock()
         self.reload_identities()
 
     def reload_identities(self):
-        """Load enrolled identities from SQLite database into NumPy memory matrix."""
+        """Load every face of every active person into one matrix."""
         with self.lock:
-            identities = self.db_manager.get_all_identities()
-            self.known_encodings.clear()
-            self.known_names.clear()
-            self.known_ids.clear()
-
-            enc_list = []
-            for row in identities:
-                try:
-                    raw_bytes = row['encoding']
-                    vec = np.frombuffer(raw_bytes, dtype=np.float64)
-                    if len(vec) == 128 and np.isfinite(vec).all() and np.linalg.norm(vec) > 1e-10:
-                        vec32 = vec.astype(np.float32)
-                        enc_list.append(normalize_vector(vec32))
-                        self.known_names.append(row['name'])
-                        self.known_ids.append(row['id'])
-                except Exception as e:
-                    logger.warning(f"Could not load encoding for {row.get('name')}: {e}")
-
-            if enc_list:
-                self.known_matrix = np.array(enc_list, dtype=np.float32)
-            else:
-                self.known_matrix = np.empty((0, 128), dtype=np.float32)
-
-            logger.info(f"Loaded {len(self.known_names)} identities into vectorized matching matrix.")
+            names, ids, starts, vectors = [], [], [], []
+            for row in self.db_manager.people.templates():
+                vector = np.frombuffer(row['encoding'], dtype=np.float64) if len(row['encoding']) == config.EMBEDDING_SIZE * 8 else np.empty(0)
+                if len(vector) != config.EMBEDDING_SIZE or not np.isfinite(vector).all() or np.linalg.norm(vector) <= 1e-10:
+                    logger.warning("Ignored damaged face data of person %s", row['person_id'])
+                    continue
+                if not ids or ids[-1] != row['person_id']:
+                    ids.append(row['person_id'])
+                    names.append(row['name'])
+                    starts.append(len(vectors))
+                vectors.append(normalize_vector(vector.astype(np.float32)))
+            self.known_names, self.known_ids, self.known_starts = names, ids, starts
+            self.known_matrix = np.array(vectors, dtype=np.float32) if vectors else np.empty((0, config.EMBEDDING_SIZE), dtype=np.float32)
+            logger.info("Loaded %d faces of %d people.", len(vectors), len(ids))
 
     @staticmethod
     def ensure_model_available():
-        if not HAS_FACE_RECOGNITION:
-            raise RuntimeError("Recognition requires the face_recognition model; install requirements-face-recognition.txt.")
+        if face_model.problem():
+            raise RuntimeError(face_model.problem())
 
     def detect_and_extract(self, frame_bgr, strict=False):
+        """Return (box, 512 numbers) for each face. strict allows exactly one face."""
         self.ensure_model_available()
         try:
-            rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
-            locs = face_recognition.face_locations(rgb, model=config.FACE_DETECTION_MODEL)
+            found = face_model.find_faces(frame_bgr)
         except Exception as exc:
             raise RuntimeError("Face detection failed") from exc
-        if strict and len(locs) != 1:
-            raise ValueError("Exactly one face is required for enrollment; found %d." % len(locs))
-        if not locs:
-            return []
+        if strict and len(found) != 1:
+            raise ValueError("Exactly one face is required for enrollment; found %d." % len(found))
         try:
-            encs = face_recognition.face_encodings(rgb, locs, num_jitters=1)
-            if len(encs) != len(locs):
-                raise RuntimeError("Missing face embeddings")
-            faces = []
-            for location, enc in zip(locs, encs):
-                enc = np.asarray(enc, dtype=np.float32)
-                if enc.shape != (128,) or not np.isfinite(enc).all() or np.linalg.norm(enc) <= 0:
-                    raise RuntimeError("Invalid face embedding")
-                faces.append((FaceBox(*location), normalize_vector(enc)))
-            return faces
+            return [(FaceBox(*face.box), face_model.encode(frame_bgr, face.landmarks)) for face in found]
         except Exception as exc:
             raise RuntimeError("Face extraction failed") from exc
 
     def match_embedding(self, query_vec: np.ndarray, threshold: float = None) -> Tuple[bool, str, float, float, Optional[int]]:
         """
-        Match 128D query vector against known enrolled matrix using Cosine Distance.
+        Match a query vector against known enrolled matrix using Cosine Distance.
         Returns: (is_match, name, confidence, match_distance, identity_id)
         """
         threshold = self.threshold if threshold is None else threshold
 
         query_vec = np.asarray(query_vec, dtype=np.float32)
-        if query_vec.shape != (128,) or not np.isfinite(query_vec).all() or np.linalg.norm(query_vec) <= 1e-10:
+        if query_vec.shape != (config.EMBEDDING_SIZE,) or not np.isfinite(query_vec).all() or np.linalg.norm(query_vec) <= 1e-10:
             return False, "Unknown", 0.0, 2.0, None
         if not np.isfinite(threshold) or not 0 < threshold < 2:
             raise ValueError("Cosine threshold must be between 0 and 2")
@@ -277,8 +235,8 @@ class RecognitionEngine:
             if len(self.known_matrix) == 0:
                 return False, "Unknown", 0.0, 2.0, None
 
-            # Vector cosine distance calculation
-            distances = batch_cosine_distances(self.known_matrix, query_vec)
+            # Closest face of each person, so the runner-up is always somebody else.
+            distances = np.minimum.reduceat(batch_cosine_distances(self.known_matrix, query_vec), self.known_starts)
             best_idx = int(np.argmin(distances))
             min_dist = float(distances[best_idx])
 
@@ -294,6 +252,16 @@ class RecognitionEngine:
             else:
                 confidence = 0.0
                 return False, "Unknown", confidence, min_dist, None
+
+    def verify(self, face, person_id) -> bool:
+        """Compare a face with one person only."""
+        with self.lock:
+            if person_id not in self.known_ids:
+                return False
+            place = self.known_ids.index(person_id)
+            end = self.known_starts[place + 1] if place + 1 < len(self.known_starts) else None
+            distances = batch_cosine_distances(self.known_matrix[self.known_starts[place]:end], np.asarray(face.encoding, dtype=np.float32))
+        return float(distances.min()) <= self.threshold
 
     def process_frame(self, frame_bgr: np.ndarray) -> List[RecognizedFace]:
         """Run full detection and verification pipeline on a frame."""
@@ -354,7 +322,7 @@ class FrameQueue:
 class RecognitionWorker(threading.Thread):
     """
     Dedicated worker thread consuming frames from FrameQueue.
-    Executes inference and logs transactions into SQLite with cooldown throttling.
+    Executes inference and logs every decision into SQLite.
     """
 
     def __init__(self, worker_id: int, queue: FrameQueue, engine: RecognitionEngine,
@@ -391,9 +359,9 @@ class RecognitionWorker(threading.Thread):
                 started = time.monotonic()
                 results = self.engine.process_frame(frame)
                 if self.runtime:
-                    self.runtime.complete(frame_id, delivered_at, started, results)
+                    self.runtime.complete(frame_id, delivered_at, started, results, frame)
                     continue
-                self.coordinator.apply_frame(results, frame_id, self.session_id)
+                self.coordinator.apply_frame(results, frame_id, self.session_id, frame)
                 self.engine.overlay.update(results, latency_ms=max((f.inference_time_ms for f in results), default=0), frame_id=frame_id)
                 self.last_error = None
             except Exception as e:

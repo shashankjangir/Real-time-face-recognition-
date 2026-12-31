@@ -47,7 +47,7 @@ resolution and detected I2C address instead of assuming them.
   even if software raises an exception.
 
 Connect the driver through `app.config['ACCESS_ACTION']` as described in
-[decision safety](../docs/decision-safety.md). The callback is invoked for allowed
-actions outside the shared cooldown. It is not a general display event feed:
-showing every denial or fault on the OLED requires display integration too.
+[decision safety](../docs/decision-safety.md). The callback is invoked once per
+allowed arrival. It is not a general display event feed: showing every denial or fault on
+the OLED requires display integration too.
 No hardware driver or GPIO assignment is automatically configured by this folder.

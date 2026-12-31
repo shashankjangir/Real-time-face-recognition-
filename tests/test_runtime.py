@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 from src import config
 from src.database import DatabaseManager
+from helpers import add_person
 from src.recognition_engine import RecognitionEngine, RecognizedFace, FaceBox
 from src.runtime import RecognitionRuntime
 
@@ -70,8 +71,8 @@ class RuntimeTests(unittest.TestCase):
     def test_stale_and_old_completions_never_act(self):
         action = Mock()
         self.runtime.coordinator.action = action
-        identity = self.db.add_identity('Alice', np.ones(128).tobytes())
-        face = RecognizedFace(FaceBox(0,10,10,0), np.ones(128), 'Alice', 1, 0, True, identity)
+        identity = add_person(self.db, 'Alice', np.ones(512))
+        face = RecognizedFace(FaceBox(0,10,10,0), np.ones(512), 'Alice', 1, 0, True, identity)
         now = time.monotonic()
         self.runtime.complete(2, now, now, [])
         self.runtime.complete(1, now, now, [face])

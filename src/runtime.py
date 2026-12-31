@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 from . import config
 from .access import DecisionCoordinator
-from .camera import SyntheticBackend
+from .camera import CameraUnavailable, SyntheticBackend
 from .recognition_engine import FrameQueue, RecognitionWorker
 
 
@@ -19,12 +19,14 @@ def distribution(values):
 
 
 class RecognitionRuntime:
-    def __init__(self, engine, camera, session_id=None, action=None, record=False):
+    def __init__(self, engine, camera, session_id=None, action=None, record=False, coordinator=None):
         self.engine, self.camera = engine, camera
         self.session_id = session_id or str(uuid.uuid4())
         self.queue = FrameQueue(config.FRAME_QUEUE_SIZE)
-        self.coordinator = DecisionCoordinator(engine.db_manager, action,
-            enabled=not isinstance(camera.backend, SyntheticBackend))
+        self.coordinator = coordinator or DecisionCoordinator(engine.db_manager, action)
+        self.coordinator.enabled = not isinstance(camera.backend, SyntheticBackend)
+        self.coordinator.verify = engine.verify
+        self.coordinator.session_id = self.session_id
         engine.decision_coordinator = self.coordinator
         self.workers = [RecognitionWorker(i+1, self.queue, engine, engine.db_manager,
                          self.session_id, runtime=self) for i in range(config.NUM_WORKER_THREADS)]
@@ -36,6 +38,7 @@ class RecognitionRuntime:
         self.jpeg_id = 0
         self.latest_committed = -1
         self.error = None
+        self.camera_lost = False
         self.started_at = None
         self.ended_at = None
         self.capture_baseline = camera.frame_count
@@ -60,7 +63,13 @@ class RecognitionRuntime:
         return self
 
     def check_health(self):
-        error = self.error or self.camera.last_error or next((w.last_error for w in self.workers if w.last_error), None)
+        self.check_running()
+        if self.camera.last_error:
+            raise CameraUnavailable(f"Camera unavailable, retrying: {self.camera.last_error}")
+
+    def check_running(self):
+        """Raise only for faults that need a restart; a lost camera recovers by itself."""
+        error = self.error or next((w.last_error for w in self.workers if w.last_error), None)
         if error:
             raise RuntimeError(error)
         if self.started_at is not None and not self.stop_event.is_set():
@@ -87,8 +96,13 @@ class RecognitionRuntime:
         previous = 0
         try:
             while not self.stop_event.wait(.002):
-                self.check_health()
-                frame, frame_id, delivered = self.camera.get_snapshot(timestamped=True)
+                self.check_running()
+                try:
+                    frame, frame_id, delivered = self.camera.get_snapshot(timestamped=True)
+                except CameraUnavailable as exc:
+                    self._lose_camera(str(exc))
+                    continue
+                self.camera_lost = False
                 if frame is None or frame_id == previous:
                     continue
                 previous = frame_id
@@ -99,12 +113,27 @@ class RecognitionRuntime:
         except Exception as exc:
             self.fail(str(exc))
 
+    def _lose_camera(self, message):
+        """Take the last picture and names off screen, once per outage."""
+        if self.camera_lost:
+            return
+        self.camera_lost = True
+        self.engine.overlay.update([])
+        with self.video:
+            self.jpeg = None
+            self.video.notify_all()
+        self.coordinator.outage(self.session_id, message)
+
     def _encode(self):
         previous = 0
         try:
             while not self.stop_event.is_set():
                 started = time.monotonic()
-                frame, frame_id, delivered = self.camera.get_snapshot(timestamped=True)
+                try:
+                    frame, frame_id, delivered = self.camera.get_snapshot(timestamped=True)
+                except CameraUnavailable:
+                    self.stop_event.wait(.05)
+                    continue
                 if frame is not None and frame_id != previous:
                     previous = frame_id
                     with self.engine.overlay.lock:
@@ -128,9 +157,9 @@ class RecognitionRuntime:
         previous = 0
         while not self.stop_event.is_set():
             with self.video:
-                self.video.wait_for(lambda: self.jpeg_id > previous or self.stop_event.is_set(), timeout=1)
-                if self.stop_event.is_set():
-                    return
+                self.video.wait_for(lambda: self.jpeg_id > previous or self.stop_event.is_set() or self.camera_lost, timeout=1)
+                if self.stop_event.is_set() or self.camera_lost:
+                    return  # End the feed instead of leaving a frozen picture on screen.
                 if self.jpeg is None or self.jpeg_id <= previous:
                     continue
                 previous, jpeg = self.jpeg_id, self.jpeg
@@ -145,7 +174,7 @@ class RecognitionRuntime:
                 self.counts['stale'] += 1
         return stale
 
-    def complete(self, frame_id, delivered, started, faces):
+    def complete(self, frame_id, delivered, started, faces, frame=None):
         # Serialize publication AND actions, so an older completion cannot act after
         # a newer frame has already committed its decision.
         with self.commit_lock:
@@ -157,7 +186,7 @@ class RecognitionRuntime:
                 with self.metrics_lock:
                     self.counts['out_of_order'] += 1
                 return
-            self.coordinator.apply_frame(faces, frame_id, self.session_id)
+            self.coordinator.apply_frame(faces, frame_id, self.session_id, frame)
             finished = time.monotonic()
             elapsed = (finished-delivered)*1000
             processing = (finished-started)*1000
@@ -208,6 +237,6 @@ class RecognitionRuntime:
             if thread.ident is not None:
                 thread.join(timeout=5)
         self.camera.stop()
+        self.engine.db_manager.close_session(self.session_id)
         if any(t.is_alive() for t in self.threads + self.workers):
             raise RuntimeError('Runtime thread did not stop')
-        self.engine.db_manager.close_session(self.session_id)

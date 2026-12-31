@@ -1,0 +1,9 @@
+{% extends "base.html" %}{% block title %}Sign in{% endblock %}
+{% block scripts %}<script defer src="{{ url_for('static', filename='accounts.js') }}"></script>{% endblock %}
+{% block content %}
+<section class="card narrow stack"><div class="logo"><i aria-hidden="true">M</i>Mess station</div><h1>Sign in</h1>
+{% if not ready %}<p class="note"><b>No admin account exists yet.</b> On the station, run <code>python accounts.py add NAME --role admin</code>, then reload this page.</p>{% endif %}
+<form id="login-form"><label>Username<input id="username" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+<label>Password<input id="password" type="password" autocomplete="current-password" required></label>
+<p class="status" id="form-status" role="alert"></p><button class="main" type="submit">Sign in</button></form></section>
+{% endblock %}
